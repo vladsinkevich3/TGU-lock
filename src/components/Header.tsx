@@ -287,14 +287,12 @@ export const Header: React.FC<HeaderProps> = ({
                 </div>
                 <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3 space-y-2">
                   <div className="flex items-center justify-between text-xs">
-                    <span className="text-slate-300">Статус ключа ТГУ:</span>
+                    <span className="text-slate-300">Единый ключ ТГУ:</span>
                     <span className="font-semibold text-white">
                       {isTguMasterMode
                         ? 'Мастер ТГУ'
-                        : isBothTguKeysActive
-                        ? 'Полный доступ'
-                        : isTguLicensed
-                        ? 'Активирован'
+                        : isTguLicensed || isBothTguKeysActive
+                        ? 'Ключ активен'
                         : 'Демо (Вар. 31)'}
                     </span>
                   </div>
@@ -304,7 +302,7 @@ export const Header: React.FC<HeaderProps> = ({
                     className="w-full mt-1 flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-xs font-semibold bg-orange-600/20 hover:bg-orange-600/30 text-orange-300 border border-orange-500/40 transition cursor-pointer"
                   >
                     <KeyRound className="w-3.5 h-3.5" />
-                    <span>Управление ключами ТГУ</span>
+                    <span>{isTguLicensed ? 'Управление ключом ТГУ' : 'Активировать ключ ТГУ'}</span>
                   </button>
                 </div>
               </div>

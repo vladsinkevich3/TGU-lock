@@ -22,12 +22,17 @@ import {
   LicenseScope,
   LicenseStatus,
   ManagedLicenseRecord,
+  clearCalculationLock,
   getLicenseStatus,
   getActiveKeyHash,
+  getLockedSnapshot,
+  isCalculationLocked,
   isMasterLicenseActive,
+  lockCalculation,
   subscribeLicenseChanges,
 } from './logic/license';
-import { subscribeToActiveLicenseCloud } from './logic/firebaseLicense';
+import { TGU_BOILERS_CATALOG } from './data/tguBoilers';
+import { subscribeToActiveLicenseCloud, syncLockToCloud } from './logic/firebaseLicense';
 import {
   CreatorContactInfo,
   getLocalCreatorContact,
@@ -47,10 +52,45 @@ const VALID_TGU_TABS: ReadonlySet<string> = new Set([
   'report',
 ]);
 
-export default function App() {
-  const [tguInput, setTguInput] = useState<TguCourseworkInput>(
-    () => DEFAULT_TGU_SARATOV_MOSCOW_INPUT
+function isTguSnapshot(val: unknown): val is TguCourseworkInput {
+  return (
+    Boolean(val) &&
+    typeof val === 'object' &&
+    typeof (val as TguCourseworkInput).fuelCode === 'string' &&
+    typeof (val as TguCourseworkInput).boilerId === 'string'
   );
+}
+
+function formatTguVariantPreview(inp: TguCourseworkInput): string {
+  const bName = TGU_BOILERS_CATALOG.find((b) => b.id === inp.boilerId)?.name || inp.boilerId;
+  return `Шифр ${inp.fuelCode}, ${bName} (β=${inp.loadRatio}, ϑух=${inp.exitGasTempC}°C)`;
+}
+
+function getInitialTguState(): {
+  input: TguCourseworkInput;
+  locked: boolean;
+} {
+  const isMaster = isMasterLicenseActive('tgu');
+  const status = getLicenseStatus('tgu');
+  const isLicensed = isMaster || status.cipher || status.basement;
+  if (isLicensed && !isMaster && isCalculationLocked('cipher', 'tgu')) {
+    const snap = getLockedSnapshot<unknown>('cipher', 'tgu');
+    if (isTguSnapshot(snap)) {
+      return {
+        input: { ...DEFAULT_TGU_SARATOV_MOSCOW_INPUT, ...snap },
+        locked: true,
+      };
+    }
+  }
+  return { input: DEFAULT_TGU_SARATOV_MOSCOW_INPUT, locked: false };
+}
+
+export default function App() {
+  const initialTgu = useMemo(() => getInitialTguState(), []);
+  const [draftInput, setDraftInput] = useState<TguCourseworkInput>(() => initialTgu.input);
+  const [committedInput, setCommittedInput] = useState<TguCourseworkInput>(() => initialTgu.input);
+  const [isVariantLocked, setIsVariantLocked] = useState<boolean>(() => initialTgu.locked);
+
   const [tguLicenseStatus, setTguLicenseStatus] = useState<LicenseStatus>(() =>
     getLicenseStatus('tgu')
   );
@@ -149,12 +189,24 @@ export default function App() {
     const unsubscribe = subscribeLicenseChanges(() => {
       const nextTguMaster = isMasterLicenseActive('tgu');
       const nextTguStatus = getLicenseStatus('tgu');
+      const nextLocked = !nextTguMaster && isCalculationLocked('cipher', 'tgu');
       setIsTguMasterMode(nextTguMaster);
+      setIsVariantLocked(nextLocked);
+      if (nextLocked) {
+        const snap = getLockedSnapshot<unknown>('cipher', 'tgu');
+        if (isTguSnapshot(snap)) {
+          const restored = { ...DEFAULT_TGU_SARATOV_MOSCOW_INPUT, ...snap };
+          setDraftInput(restored);
+          setCommittedInput(restored);
+        }
+      }
       setTguLicenseStatus((prev) => {
         const wasLicensed = prev.cipher || prev.basement;
         const nowLicensed = nextTguStatus.cipher || nextTguStatus.basement || nextTguMaster;
         if (wasLicensed && !nowLicensed) {
-          setTguInput(DEFAULT_TGU_SARATOV_MOSCOW_INPUT);
+          setDraftInput(DEFAULT_TGU_SARATOV_MOSCOW_INPUT);
+          setCommittedInput(DEFAULT_TGU_SARATOV_MOSCOW_INPUT);
+          setIsVariantLocked(false);
         }
         return nextTguStatus;
       });
@@ -164,72 +216,127 @@ export default function App() {
     return unsubscribe;
   }, []);
 
-  // Облачная real-time подписка на активные ключи предмета 'tgu'
+  // Облачная real-time подписка на активный ключ предмета 'tgu'
   useEffect(() => {
-    if (!tguLicenseStatus.cipher || !tguCipherKeyHash) return;
+    const activeHash = tguCipherKeyHash || tguBasementKeyHash;
+    if ((!tguLicenseStatus.cipher && !tguLicenseStatus.basement) || !activeHash) return;
     return subscribeToActiveLicenseCloud(
       'cipher',
-      tguCipherKeyHash,
+      activeHash,
       {
         onRevoked: () => {
+          setIsVariantLocked(false);
+          setDraftInput(DEFAULT_TGU_SARATOV_MOSCOW_INPUT);
+          setCommittedInput(DEFAULT_TGU_SARATOV_MOSCOW_INPUT);
           showToast('Ваша лицензия ТГУ отключена администратором.');
         },
         onRemoteUpdate: (payload, isAdminPush) => {
-          setIsTguMasterMode(isMasterLicenseActive('tgu'));
-          if (payload.isMaster && isAdminPush) {
-            showToast('Администратор включил мастер-доступ ТГУ!');
+          const nextMaster = isMasterLicenseActive('tgu') || Boolean(payload.isMaster);
+          setIsTguMasterMode(nextMaster);
+          if (nextMaster) {
+            setIsVariantLocked(false);
+            if (isAdminPush) {
+              showToast('Администратор включил мастер-доступ ТГУ!');
+            }
+            return;
+          }
+          if (payload.locked && isTguSnapshot(payload.cipherSnapshot)) {
+            const restored = { ...DEFAULT_TGU_SARATOV_MOSCOW_INPUT, ...payload.cipherSnapshot };
+            lockCalculation('cipher', restored, payload.rawCipherPreview, 'tgu');
+            setDraftInput(restored);
+            setCommittedInput(restored);
+            setIsVariantLocked(true);
+            if (isAdminPush) {
+              showToast('Параметры варианта ТГУ обновлены администратором.');
+            }
+          } else if (!payload.locked && isAdminPush) {
+            clearCalculationLock('cipher', 'tgu');
+            setIsVariantLocked(false);
+            showToast('Фиксация варианта ТГУ снята администратором — можно выбрать новый вариант.');
           }
         },
       },
       'tgu'
     );
-  }, [tguLicenseStatus.cipher, tguCipherKeyHash, showToast]);
-
-  useEffect(() => {
-    if (!tguLicenseStatus.basement || !tguBasementKeyHash) return;
-    return subscribeToActiveLicenseCloud(
-      'basement',
-      tguBasementKeyHash,
-      {
-        onRevoked: () => {
-          showToast('Дополнительная лицензия ТГУ (хвостовые / ВПУ) отключена администратором.');
-        },
-        onRemoteUpdate: (payload, isAdminPush) => {
-          setIsTguMasterMode(isMasterLicenseActive('tgu'));
-          if (payload.isMaster && isAdminPush) {
-            showToast('Администратор включил мастер-доступ ТГУ!');
-          }
-        },
-      },
-      'tgu'
-    );
-  }, [tguLicenseStatus.basement, tguBasementKeyHash, showToast]);
+  }, [tguLicenseStatus.cipher, tguLicenseStatus.basement, tguCipherKeyHash, tguBasementKeyHash, showToast]);
 
   const handleLocalActiveLicenseUpdated = useCallback((record: ManagedLicenseRecord) => {
     if (record.subject !== 'tgu') return;
-    setIsTguMasterMode(isMasterLicenseActive('tgu'));
+    const nextMaster = isMasterLicenseActive('tgu');
+    const nextLocked = !nextMaster && isCalculationLocked('cipher', 'tgu');
+    setIsTguMasterMode(nextMaster);
     setTguLicenseStatus(getLicenseStatus('tgu'));
     setTguCipherKeyHash(getActiveKeyHash('cipher', 'tgu'));
     setTguBasementKeyHash(getActiveKeyHash('basement', 'tgu'));
-  }, []);
+    setIsVariantLocked(nextLocked);
+    if (!nextLocked && !record.locked) {
+      showToast('Фиксация варианта ТГУ снята.');
+    }
+  }, [showToast]);
 
   const effectiveTguMaster = isTguMasterMode;
   const effectiveTguLicensed =
     effectiveTguMaster || tguLicenseStatus.cipher || tguLicenseStatus.basement;
-  const isBothTguKeysActive =
-    effectiveTguMaster || (tguLicenseStatus.cipher && tguLicenseStatus.basement);
+  const isBothTguKeysActive = effectiveTguLicensed;
 
-  const calculation = useMemo(() => calculateTguCoursework(tguInput), [tguInput]);
+  const calculation = useMemo(() => calculateTguCoursework(committedInput), [committedInput]);
+  const isDirty = useMemo(
+    () => JSON.stringify(draftInput) !== JSON.stringify(committedInput),
+    [draftInput, committedInput]
+  );
 
   const requireTguLicense = useCallback(
     (message?: string) => {
       showToast(
-        message || 'Для выбора другого варианта топлива и расчёта в ТГУ требуется ключ предмета «ТГУ».'
+        message || 'Для выбора другого варианта топлива и расчёта в ТГУ требуется единый ключ «ТГУ».'
       );
       setIsLicenseModalOpen(true);
     },
     [showToast]
   );
+
+  const handleChangeDraftInput = useCallback(
+    (next: TguCourseworkInput) => {
+      if (isVariantLocked && effectiveTguLicensed && !effectiveTguMaster) {
+        // Разрешаем обновлять только ФИО студента и номер группы на титульный лист
+        const updatedMeta: TguCourseworkInput = {
+          ...draftInput,
+          studentName: next.studentName,
+          groupName: next.groupName,
+        };
+        setDraftInput(updatedMeta);
+        setCommittedInput((prev) => ({
+          ...prev,
+          studentName: next.studentName,
+          groupName: next.groupName,
+        }));
+        return;
+      }
+      setDraftInput(next);
+    },
+    [draftInput, isVariantLocked, effectiveTguLicensed, effectiveTguMaster]
+  );
+
+  const handleCalculate = useCallback(() => {
+    if (isVariantLocked && effectiveTguLicensed && !effectiveTguMaster) {
+      showToast('Вариант уже зафиксирован. Изменение варианта заблокировано для этого ключа.');
+      return;
+    }
+    const nextInput: TguCourseworkInput = { ...draftInput };
+    setCommittedInput(nextInput);
+
+    if (effectiveTguLicensed && !effectiveTguMaster) {
+      const preview = formatTguVariantPreview(nextInput);
+      lockCalculation('cipher', nextInput, preview, 'tgu');
+      void syncLockToCloud('cipher', nextInput, preview, true, 'tgu');
+      setIsVariantLocked(true);
+      showToast(`Расчёт выполнен! Вариант закреплён за ключом: ${preview}`);
+    } else if (effectiveTguMaster) {
+      showToast(`Расчёт выполнен: ${formatTguVariantPreview(nextInput)} (мастер-режим).`);
+    } else {
+      showToast('Демо-расчёт Варианта 31 выполнен. Для расчёта других вариантов активируйте ключ ТГУ.');
+    }
+  }, [draftInput, isVariantLocked, effectiveTguLicensed, effectiveTguMaster, showToast]);
 
   const handleLicenseActivated = (_scope: LicenseScope, result: ActivationResult) => {
     const nextTguMaster = isMasterLicenseActive('tgu') || Boolean(result.isMaster);
@@ -238,12 +345,23 @@ export default function App() {
     setTguLicenseStatus(nextTguStatus);
     setTguCipherKeyHash(getActiveKeyHash('cipher', 'tgu'));
     setTguBasementKeyHash(getActiveKeyHash('basement', 'tgu'));
+
+    if (!nextTguMaster && result.locked && isTguSnapshot(result.cipherSnapshot)) {
+      const restored = { ...DEFAULT_TGU_SARATOV_MOSCOW_INPUT, ...result.cipherSnapshot };
+      setDraftInput(restored);
+      setCommittedInput(restored);
+      setIsVariantLocked(true);
+      showToast(`Ключ ТГУ активирован! Восстановлен зафиксированный вариант (${restored.fuelCode}).`);
+    } else {
+      const lockedAfter = !nextTguMaster && isCalculationLocked('cipher', 'tgu');
+      setIsVariantLocked(lockedAfter);
+      showToast(
+        nextTguMaster
+          ? 'Мастер-лицензия ТГУ активирована! Доступны все 47 вариантов и параметры без ограничений.'
+          : 'Единый ключ ТГУ активирован! Выберите вариант, параметры и нажмите «Рассчитать».'
+      );
+    }
     confetti({ particleCount: 60, spread: 70, origin: { y: 0.2 } });
-    showToast(
-      nextTguMaster
-        ? 'Мастер-лицензия ТГУ активирована! Доступны все 47 вариантов и параметры без ограничений.'
-        : 'Ключ предмета «ТГУ» активирован! Все 47 вариантов топлива и котлы разблокированы.'
-    );
   };
 
   const handlePrintReport = useCallback(() => {
@@ -254,9 +372,14 @@ export default function App() {
   }, []);
 
   const handleResetPreset31 = useCallback(() => {
-    setTguInput(DEFAULT_TGU_SARATOV_MOSCOW_INPUT);
+    if (isVariantLocked && effectiveTguLicensed && !effectiveTguMaster) {
+      showToast('Вариант уже зафиксирован после нажатия «Рассчитать» и заблокирован для изменения.');
+      return;
+    }
+    setDraftInput(DEFAULT_TGU_SARATOV_MOSCOW_INPUT);
+    setCommittedInput(DEFAULT_TGU_SARATOV_MOSCOW_INPUT);
     showToast('Загружен эталонный Вариант 31: ДКВР-10-13 на природном газе «Саратов — Москва».');
-  }, [showToast]);
+  }, [isVariantLocked, effectiveTguLicensed, effectiveTguMaster, showToast]);
 
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -307,11 +430,14 @@ export default function App() {
           />
         ) : (
           <TguCalculator
-            input={tguInput}
+            input={draftInput}
             calc={calculation}
             activeSection={activeTguSection}
             onChangeSection={(tab) => setActiveTab(tab)}
-            onChangeInput={setTguInput}
+            onChangeInput={handleChangeDraftInput}
+            onCalculate={handleCalculate}
+            isDirty={isDirty}
+            isVariantLocked={isVariantLocked && effectiveTguLicensed && !effectiveTguMaster}
             isLicensed={effectiveTguLicensed}
             isMaster={effectiveTguMaster}
             onRequireLicense={requireTguLicense}
@@ -347,11 +473,16 @@ export default function App() {
       <TguProjectsModal
         isOpen={isProjectsModalOpen}
         onClose={() => setIsProjectsModalOpen(false)}
-        currentInput={tguInput}
+        currentInput={committedInput}
         isLicensed={effectiveTguLicensed}
         onRequireLicense={requireTguLicense}
         onLoadProject={(loaded, name) => {
-          setTguInput(loaded);
+          if (isVariantLocked && effectiveTguLicensed && !effectiveTguMaster) {
+            showToast('Вариант уже зафиксирован после расчёта — загрузка другого варианта заблокирована.');
+            return;
+          }
+          setDraftInput(loaded);
+          setCommittedInput(loaded);
           showToast(`Вариант «${name}» загружен.`);
         }}
         onNotify={showToast}

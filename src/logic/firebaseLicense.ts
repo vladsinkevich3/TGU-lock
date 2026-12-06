@@ -38,6 +38,7 @@ import {
   SCOPES_INFO,
   BUILT_IN_KEYS,
   VALID_HASHES,
+  isSingleKeySubject,
   isValidLicenseSubject,
   inferSubjectFromKeyCode,
   inferSubjectFromPairId,
@@ -206,7 +207,10 @@ export async function activateLicenseWithCloud(
           };
         }
 
-        if (data.scope !== scope && !isKeyMaster) {
+        const singleKeyMode = isSingleKeySubject(expectedSubject);
+        const effectiveScope: LicenseScope = singleKeyMode ? 'cipher' : data.scope;
+
+        if (!singleKeyMode && data.scope !== scope && !isKeyMaster) {
           return {
             success: false,
             message: `Этот ключ предназначен для области «${SCOPES_INFO[data.scope].title}», а не «${SCOPES_INFO[scope].title}».`,
@@ -227,7 +231,7 @@ export async function activateLicenseWithCloud(
         }
 
         if (isKeyMaster) {
-          const targetScope: LicenseScope = data.scope;
+          const targetScope: LicenseScope = singleKeyMode ? 'cipher' : data.scope;
           clearCalculationLock('cipher', expectedSubject);
           clearCalculationLock('basement', expectedSubject);
           saveActiveLicenseSession(targetScope, keyHash, {
@@ -253,55 +257,56 @@ export async function activateLicenseWithCloud(
 
         const localVault = getSavedKeySnapshot<unknown>(keyHash);
         const cloudSnap =
-          scope === 'cipher' ? data.cipherSnapshot ?? null : data.basementOverrides ?? null;
+          effectiveScope === 'cipher' ? data.cipherSnapshot ?? null : data.basementOverrides ?? null;
 
         // Если в облаке уже зафиксирован расчёт — ВСЕГДА восстанавливаем его (запрещаем ввод нового шифра)
         if (data.locked && cloudSnap) {
-          saveActiveLicenseSession(scope, keyHash, {
+          saveActiveLicenseSession(effectiveScope, keyHash, {
             isCloud: true,
             adminRevision: data.adminRevision ?? 0,
             isMaster: false,
             subject: expectedSubject,
           });
-          lockCalculation(scope, cloudSnap, data.rawCipherPreview, expectedSubject);
+          lockCalculation(effectiveScope, cloudSnap, data.rawCipherPreview, expectedSubject);
           return {
             success: true,
             keyHash,
-            activatedScope: scope,
+            activatedScope: effectiveScope,
             subject: expectedSubject,
             isCloud: true,
             restored: true,
             locked: true,
             isMaster: false,
             adminRevision: data.adminRevision ?? 0,
-            cipherSnapshot: scope === 'cipher' ? (cloudSnap as DecodedCipher) : undefined,
+            cipherSnapshot: effectiveScope === 'cipher' ? (cloudSnap as DecodedCipher) : undefined,
             basementOverrides:
-              scope === 'basement' ? (cloudSnap as Partial<CalculationOverrides>) : undefined,
-            message:
-              scope === 'cipher'
-                ? 'Ключ активирован! Восстановлен ранее зафиксированный шифр расчёта.'
-                : 'Ключ подвала активирован! Восстановлены ранее зафиксированные параметры подвала.',
+              effectiveScope === 'basement' ? (cloudSnap as Partial<CalculationOverrides>) : undefined,
+            message: singleKeyMode
+              ? 'Единый ключ ТГУ активирован! Восстановлен ранее зафиксированный вариант расчёта.'
+              : effectiveScope === 'cipher'
+              ? 'Ключ активирован! Восстановлен ранее зафиксированный шифр расчёта.'
+              : 'Ключ подвала активирован! Восстановлены ранее зафиксированные параметры подвала.',
           };
         }
 
         // Если администратор явно снял фиксацию (adminRevision > 0 && !data.locked) — очищаем локальную блокировку
         if (data.adminRevision > 0 && !data.locked) {
           clearSavedKeySnapshot(keyHash);
-          clearCalculationLock(scope, expectedSubject);
+          clearCalculationLock(effectiveScope, expectedSubject);
         } else if (!data.locked && localVault?.locked && localVault.snapshot) {
           // Если ранее было зафиксировано оффлайн в этом браузере — восстанавливаем и синхронизируем в облако
-          saveActiveLicenseSession(scope, keyHash, {
+          saveActiveLicenseSession(effectiveScope, keyHash, {
             isCloud: true,
             adminRevision: data.adminRevision ?? 0,
             isMaster: false,
             subject: expectedSubject,
           });
-          lockCalculation(scope, localVault.snapshot, localVault.rawCipherPreview, expectedSubject);
-          void syncLockToCloud(scope, localVault.snapshot, localVault.rawCipherPreview || '', true, expectedSubject);
+          lockCalculation(effectiveScope, localVault.snapshot, localVault.rawCipherPreview, expectedSubject);
+          void syncLockToCloud(effectiveScope, localVault.snapshot, localVault.rawCipherPreview || '', true, expectedSubject);
           return {
             success: true,
             keyHash,
-            activatedScope: scope,
+            activatedScope: effectiveScope,
             subject: expectedSubject,
             isCloud: true,
             restored: true,
@@ -309,21 +314,22 @@ export async function activateLicenseWithCloud(
             isMaster: false,
             adminRevision: data.adminRevision ?? 0,
             cipherSnapshot:
-              scope === 'cipher' ? (localVault.snapshot as DecodedCipher) : undefined,
+              effectiveScope === 'cipher' ? (localVault.snapshot as DecodedCipher) : undefined,
             basementOverrides:
-              scope === 'basement'
+              effectiveScope === 'basement'
                 ? (localVault.snapshot as Partial<CalculationOverrides>)
                 : undefined,
-            message:
-              scope === 'cipher'
-                ? 'Ключ повторно активирован! Восстановлен ранее зафиксированный шифр.'
-                : 'Ключ подвала повторно активирован! Восстановлены ранее зафиксированные параметры.',
+            message: singleKeyMode
+              ? 'Единый ключ ТГУ повторно активирован! Восстановлен ранее зафиксированный вариант расчёта.'
+              : effectiveScope === 'cipher'
+              ? 'Ключ повторно активирован! Восстановлен ранее зафиксированный шифр.'
+              : 'Ключ подвала повторно активирован! Восстановлены ранее зафиксированные параметры.',
           };
         } else {
-          clearCalculationLock(scope, expectedSubject);
+          clearCalculationLock(effectiveScope, expectedSubject);
         }
 
-        saveActiveLicenseSession(scope, keyHash, {
+        saveActiveLicenseSession(effectiveScope, keyHash, {
           isCloud: true,
           adminRevision: data.adminRevision ?? 0,
           isMaster: false,
@@ -333,17 +339,19 @@ export async function activateLicenseWithCloud(
         return {
           success: true,
           keyHash,
-          activatedScope: scope,
+          activatedScope: effectiveScope,
           subject: expectedSubject,
           isCloud: true,
           restored: Boolean(cloudSnap),
           locked: false,
           isMaster: false,
           adminRevision: data.adminRevision ?? 0,
-          cipherSnapshot: scope === 'cipher' ? (cloudSnap as DecodedCipher | null) : undefined,
+          cipherSnapshot: effectiveScope === 'cipher' ? (cloudSnap as DecodedCipher | null) : undefined,
           basementOverrides:
-            scope === 'basement' ? (cloudSnap as Partial<CalculationOverrides> | null) : undefined,
-          message: `Ключ успешно активирован! Доступ к разделу «${SCOPES_INFO[scope].title}» открыт.`,
+            effectiveScope === 'basement' ? (cloudSnap as Partial<CalculationOverrides> | null) : undefined,
+          message: singleKeyMode
+            ? 'Единый ключ ТГУ активирован! Открыты все 47 вариантов, расчёты, чертежи, печать и отчёт Word (.docx).'
+            : `Ключ успешно активирован! Доступ к разделу «${SCOPES_INFO[effectiveScope].title}» открыт.`,
         };
       }
     } catch (err) {
@@ -695,7 +703,7 @@ export async function createLicensePairCloud(
   ownerName: string,
   notes = '',
   subject: LicenseSubject = CURRENT_APP_SUBJECT
-): Promise<{ cipherCode: string; basementCode: string; pairId: string; subject: LicenseSubject }> {
+): Promise<{ cipherCode: string; basementCode?: string; pairId: string; subject: LicenseSubject }> {
   const uid = requireCloudAdminUid();
   if (!db) throw new Error('Firestore не инициализирован.');
 
@@ -708,19 +716,21 @@ export async function createLicensePairCloud(
 
   const pairId = generatePairId(validSubject);
   const cipherCode = generateLicenseKey('cipher', validSubject);
-  const basementCode = generateLicenseKey('basement', validSubject);
-  const [cipherHash, basementHash] = await Promise.all([
-    hashLicenseKey(cipherCode),
-    hashLicenseKey(basementCode),
-  ]);
-
-  const batch = writeBatch(db);
-  const now = serverTimestamp();
+  const cipherHash = await hashLicenseKey(cipherCode);
 
   const items: Array<{ scope: LicenseScope; code: string; hash: string }> = [
     { scope: 'cipher', code: cipherCode, hash: cipherHash },
-    { scope: 'basement', code: basementCode, hash: basementHash },
   ];
+
+  let basementCode: string | undefined;
+  if (!isSingleKeySubject(validSubject)) {
+    basementCode = generateLicenseKey('basement', validSubject);
+    const basementHash = await hashLicenseKey(basementCode);
+    items.push({ scope: 'basement', code: basementCode, hash: basementHash });
+  }
+
+  const batch = writeBatch(db);
+  const now = serverTimestamp();
 
   for (const item of items) {
     const metaPayload: Record<string, unknown> = {
@@ -728,6 +738,7 @@ export async function createLicensePairCloud(
       keyCode: item.code,
       ownerName: cleanName,
       scope: item.scope,
+      subject: validSubject,
       pairId,
       active: true,
       isBuiltIn: false,
@@ -740,6 +751,7 @@ export async function createLicensePairCloud(
     const statePayload: Record<string, unknown> = {
       keyHash: item.hash,
       scope: item.scope,
+      subject: validSubject,
       pairId,
       active: true,
       activated: false,
@@ -786,6 +798,7 @@ export async function seedBuiltInLicensesCloud(): Promise<number> {
       keyCode: b.code,
       ownerName: b.ownerName,
       scope: b.scope,
+      subject: b.subject,
       pairId: b.pairId,
       active: true,
       isBuiltIn: true,
@@ -796,6 +809,7 @@ export async function seedBuiltInLicensesCloud(): Promise<number> {
     batch.set(doc(db, LICENSES_COL, b.hash), {
       keyHash: b.hash,
       scope: b.scope,
+      subject: b.subject,
       pairId: b.pairId,
       active: true,
       activated: false,

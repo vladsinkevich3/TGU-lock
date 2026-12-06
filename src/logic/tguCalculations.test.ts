@@ -20,6 +20,10 @@ import {
   DEFAULT_TGU_SARATOV_MOSCOW_INPUT,
   calculateTguCoursework,
 } from './tguCalculations';
+import JSZip from 'jszip';
+import { getAllTguDrawings, THERMAL_SCHEME_LEGEND_29 } from '../utils/tguDrawings';
+import { buildTguCourseworkDocxBuffer } from '../export/tguWordExport';
+import { buildTguCourseworkXlsmBuffer } from '../export/tguExcelExport';
 
 test('Загружены все 47 вариантов топлив методички БНТУ (Табл. 1: 00–30, Табл. 2: 31–46)', () => {
   assert.equal(TGU_FUEL_VARIANTS.length, 47);
@@ -132,9 +136,78 @@ test('Расчёт твёрдого топлива (00 Донецкий Д, КЕ
   assert.equal(hotWaterRes.overallConverged, true);
 });
 
+
+
 test('Справочник котлов, Таблица 10 (q5) и трубы ВТИ (Табл. 17) заполнены корректно', () => {
-  assert.ok(TGU_BOILERS_CATALOG.length >= 20);
+  assert.ok(TGU_BOILERS_CATALOG.length >= 22);
+  assert.ok(TGU_BOILERS_CATALOG.some((b) => b.id === 'kv-gm-30'));
+  assert.ok(TGU_BOILERS_CATALOG.some((b) => b.id === 'kv-ts-30'));
   assert.equal(VTI_ECONOMIZER_PIPES.length, 4);
   assert.equal(interpolateQ5(10), 1.5);
   assert.equal(interpolateQ5(25), 0.95);
 });
+
+test('Проверка исправлений: частичная нагрузка q5, потери q6 и котёл КВ-ГМ-30', () => {
+  const halfLoad = calculateTguCoursework({
+    ...DEFAULT_TGU_SARATOV_MOSCOW_INPUT,
+    loadRatio: 0.5,
+  });
+  const fullLoad = calculateTguCoursework(DEFAULT_TGU_SARATOV_MOSCOW_INPUT);
+  assert.ok(
+    Math.abs(halfLoad.heatBalance.q5 - fullLoad.heatBalance.q5 * 2) < 0.05,
+    `q5 при 50% нагрузке (${halfLoad.heatBalance.q5}) должен удваиваться по сравнению со 100% (${fullLoad.heatBalance.q5})`
+  );
+
+  const coalRes = calculateTguCoursework({
+    ...DEFAULT_TGU_SARATOV_MOSCOW_INPUT,
+    fuelCode: '00',
+    boilerId: 'ke-10-14',
+    exitGasTempC: 155,
+  });
+  assert.ok(coalRes.heatBalance.q6 > 0 && coalRes.heatBalance.q6 < 1.0, `q6=${coalRes.heatBalance.q6}`);
+
+  const kv30 = calculateTguCoursework({
+    ...DEFAULT_TGU_SARATOV_MOSCOW_INPUT,
+    boilerId: 'kv-gm-30',
+    feedWaterTempC: 70,
+    exitGasTempC: 135,
+  });
+  assert.equal(kv30.boiler.name, 'КВ-ГМ-30');
+  assert.equal(kv30.overallConverged, true);
+});
+
+test('Генерация 8 инженерных чертежей, таблицы 29 позиций, Word (.docx) и Excel (.xlsm)', async () => {
+  const calc = calculateTguCoursework({
+    ...DEFAULT_TGU_SARATOV_MOSCOW_INPUT,
+    studentName: 'Иванов И. И.',
+    groupName: '11004225',
+  });
+
+  assert.equal(THERMAL_SCHEME_LEGEND_29.length, 29);
+  const drawings = getAllTguDrawings(calc);
+  assert.equal(drawings.length, 8);
+  for (const d of drawings) {
+    assert.ok(d.svg.startsWith('<svg'), `${d.id} должен быть валидным SVG`);
+    assert.ok(d.svg.includes(calc.boiler.name), `${d.id} должен содержать марку котла`);
+    assert.ok(d.svg.includes(calc.fuel.code), `${d.id} должен содержать шифр топлива`);
+  }
+
+  // Проверка DOCX
+  const docxBuf = await buildTguCourseworkDocxBuffer(calc);
+  const docxZip = await JSZip.loadAsync(docxBuf);
+  const docXml = await docxZip.file('word/document.xml')!.async('string');
+  assert.ok(docXml.includes('ПОЯСНИТЕЛЬНАЯ ЗАПИСКА'));
+  assert.ok(docXml.includes('ДКВР-10-13'));
+  assert.ok(docXml.includes('Условные обозначения элементов принципиальной тепловой схемы'));
+
+  // Проверка XLSM
+  const xlsmBuf = await buildTguCourseworkXlsmBuffer(calc);
+  const xlsmZip = await JSZip.loadAsync(xlsmBuf);
+  const contentTypes = await xlsmZip.file('[Content_Types].xml')!.async('string');
+  assert.ok(
+    contentTypes.includes('application/vnd.ms-excel.sheet.macroEnabled.main+xml'),
+    'XLSM должен содержать macroEnabled.main+xml в [Content_Types].xml'
+  );
+  assert.ok(xlsmZip.file('xl/charts/chart1.xml'), 'XLSM должен содержать нативную диаграмму chart1.xml');
+});
+

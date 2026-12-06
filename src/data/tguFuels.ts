@@ -296,6 +296,11 @@ export function getFlueGasEnthalpyHg0(fuel: TguFuelVariant, tempC: number): numb
   return fuel.VRO2 * ctRO2 + fuel.VN2_0 * ctN2 + fuel.VH2O_0 * ctH2O;
 }
 
+/** Удельная энтальпия золы (c·ϑ)_зл [кДж/кг] по Таблице 7 */
+export function getAshCtAtTemp(tempC: number): number {
+  return interpolateAtTemp(ASH_ENTHALPY_KJ_KG, tempC);
+}
+
 /** Энтальпия золы H_зл(ϑ) [кДж/кг], Таблица 7 */
 export function getAshEnthalpyHzl(
   fuel: TguFuelVariant,
@@ -305,6 +310,29 @@ export function getAshEnthalpyHzl(
   if (fuel.category !== 'coal' || !fuel.solidLiquid) return 0;
   const ctAsh = interpolateAtTemp(ASH_ENTHALPY_KJ_KG, tempC);
   return (fuel.solidLiquid.Ap * ashCarryoverRatio * ctAsh) / 100;
+}
+
+/** Плотность газообразного топлива при нормальных условиях ρ_т, кг/м³ */
+export function getGasFuelDensityKgM3(fuel: TguFuelVariant): number {
+  if (fuel.category !== 'gas' || !fuel.gas) return 0.745;
+  const g = fuel.gas;
+  const molarAvg =
+    (g.CH4 * 16.043 +
+      g.C2H6 * 30.07 +
+      g.C3H8 * 44.097 +
+      g.C4H10 * 58.123 +
+      g.C5H12 * 72.15 +
+      g.N2 * 28.014 +
+      g.CO2 * 44.01) /
+    100;
+  return molarAvg / 22.414;
+}
+
+/** Физическая теплота топлива Q_тл = c_тл · t_тл (для мазута при подогреве, кДж/кг), ф. (2.1) */
+export function getFuelPhysicalHeatKj(fuel: TguFuelVariant, mazutTempC = 90): number {
+  if (fuel.category !== 'mazut') return 0;
+  const cFuel = 1.74 + 0.0025 * mazutTempC;
+  return cFuel * mazutTempC;
 }
 
 /** Полная энтальпия продуктов сгорания H_г(ϑ, α) = H_г^0 + (α - 1)·H_в^0 + H_зл, ф. (1.11) */
@@ -320,3 +348,4 @@ export function getActualFlueGasEnthalpy(
     getAshEnthalpyHzl(fuel, tempC, ashCarryoverRatio)
   );
 }
+

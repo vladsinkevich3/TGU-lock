@@ -70,7 +70,7 @@ export const ExcelPasswordModal: React.FC<ExcelPasswordModalProps> = ({
 
   const failedAttempts = failedAttemptsByTarget[target];
   const lockedUntil = lockedUntilByTarget[target];
-  const labelFormat = isWord ? 'Word (.docx)' : 'Excel (.xlsx)';
+  const labelFormat = isWord ? 'Word (.docx)' : 'Excel (.xlsm)';
   const shortName = isWord ? 'Word' : 'Excel';
 
   const handleSubmit = async (e: React.FormEvent) => {

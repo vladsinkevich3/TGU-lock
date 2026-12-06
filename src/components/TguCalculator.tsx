@@ -45,6 +45,9 @@ interface TguCalculatorProps {
   activeSection: TguNavTab;
   onChangeSection: (tab: TguNavTab) => void;
   onChangeInput: (next: TguCourseworkInput) => void;
+  onCalculate: () => void;
+  isDirty: boolean;
+  isVariantLocked: boolean;
   isLicensed: boolean;
   isMaster: boolean;
   onRequireLicense: (message?: string) => void;
@@ -97,6 +100,9 @@ export const TguCalculator: React.FC<TguCalculatorProps> = ({
   calc,
   activeSection,
   onChangeInput,
+  onCalculate,
+  isDirty,
+  isVariantLocked,
   isLicensed,
   isMaster,
   onRequireLicense,
@@ -105,7 +111,6 @@ export const TguCalculator: React.FC<TguCalculatorProps> = ({
   onPrintReport,
 }) => {
   const {
-    fuel,
     boiler,
     heatBalance,
     volumes,
@@ -119,23 +124,40 @@ export const TguCalculator: React.FC<TguCalculatorProps> = ({
     formulas,
   } = calc;
 
+  const draftFuel = useMemo(
+    () => TGU_FUEL_VARIANTS.find((f) => f.code === input.fuelCode) ?? calc.fuel,
+    [input.fuelCode, calc.fuel]
+  );
+  const draftBoiler = useMemo(
+    () => TGU_BOILERS_CATALOG.find((b) => b.id === input.boilerId) ?? calc.boiler,
+    [input.boilerId, calc.boiler]
+  );
+
   const coalFuels = useMemo(() => TGU_FUEL_VARIANTS.filter((f) => f.category === 'coal'), []);
   const mazutFuels = useMemo(() => TGU_FUEL_VARIANTS.filter((f) => f.category === 'mazut'), []);
   const gasFuels = useMemo(() => TGU_FUEL_VARIANTS.filter((f) => f.category === 'gas'), []);
 
   const compatibleBoilers = useMemo(() => {
-    const filtered = TGU_BOILERS_CATALOG.filter((b) => b.allowedFuels.includes(fuel.category));
+    const filtered = TGU_BOILERS_CATALOG.filter((b) => b.allowedFuels.includes(draftFuel.category));
     return filtered.length > 0 ? filtered : TGU_BOILERS_CATALOG;
-  }, [fuel.category]);
+  }, [draftFuel.category]);
 
   const formulasBySec = (secNum: FormulaStep['sectionNumber']) =>
     formulas.filter((f) => f.sectionNumber === secNum);
 
-  const recTemps = TABLE_9_RECOMMENDED_TEMPS[fuel.category];
+  const recTemps = TABLE_9_RECOMMENDED_TEMPS[draftFuel.category];
+  const fuel = calc.fuel;
 
-  const guardEdit = (updater: () => TguCourseworkInput) => {
+  const guardEdit = (updater: () => TguCourseworkInput, isMetadataOnly = false) => {
+    if (isMetadataOnly) {
+      onChangeInput(updater());
+      return;
+    }
     if (!isLicensed && !isMaster) {
-      onRequireLicense('Для смены варианта топлива, котла и параметров активируйте ключ предмета «ТГУ».');
+      onRequireLicense('Для смены варианта топлива, котла и параметров активируйте единый ключ «ТГУ».');
+      return;
+    }
+    if (isVariantLocked && !isMaster) {
       return;
     }
     onChangeInput(updater());
@@ -143,13 +165,13 @@ export const TguCalculator: React.FC<TguCalculatorProps> = ({
 
   const handleFuelChange = (nextCode: string) => {
     guardEdit(() => {
-      const nextFuel = TGU_FUEL_VARIANTS.find((f) => f.code === nextCode) ?? fuel;
+      const nextFuel = TGU_FUEL_VARIANTS.find((f) => f.code === nextCode) ?? draftFuel;
       const validBoiler =
         TGU_BOILERS_CATALOG.find(
           (b) => b.id === input.boilerId && b.allowedFuels.includes(nextFuel.category)
         ) ??
         TGU_BOILERS_CATALOG.find((b) => b.allowedFuels.includes(nextFuel.category)) ??
-        boiler;
+        draftBoiler;
 
       const defaultExitT =
         nextFuel.category === 'gas' ? 140 : nextFuel.category === 'mazut' ? 160 : 155;
@@ -171,6 +193,7 @@ export const TguCalculator: React.FC<TguCalculatorProps> = ({
   };
 
   const handlePresetSaratovMoscow = () => {
+    if (isVariantLocked && !isMaster) return;
     onChangeInput(DEFAULT_TGU_SARATOV_MOSCOW_INPUT);
   };
 
@@ -224,12 +247,39 @@ export const TguCalculator: React.FC<TguCalculatorProps> = ({
           <button
             type="button"
             onClick={handlePresetSaratovMoscow}
+            disabled={isVariantLocked && !isMaster}
             data-testid="tgu-preset-dkvr31-btn"
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition cursor-pointer"
-            title="Сбросить на эталонный Вариант 31: ДКВР-10-13, газ «Саратов — Москва»"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+            title={
+              isVariantLocked && !isMaster
+                ? 'Вариант зафиксирован за вашим ключом после нажатия «Рассчитать»'
+                : 'Сбросить на эталонный Вариант 31: ДКВР-10-13, газ «Саратов — Москва»'
+            }
           >
             <RotateCcw className="w-3.5 h-3.5 text-orange-400" />
             <span>Вариант 31</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onCalculate}
+            disabled={isVariantLocked && !isMaster}
+            data-testid="tgu-calculate-btn"
+            className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold shadow-sm transition cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
+              isVariantLocked && !isMaster
+                ? 'bg-emerald-900/60 text-emerald-200 border border-emerald-500/40'
+                : isDirty
+                ? 'bg-emerald-600 hover:bg-emerald-500 text-white ring-2 ring-emerald-400/50 animate-pulse'
+                : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+            }`}
+            title={
+              isVariantLocked && !isMaster
+                ? 'Расчёт выполнен, вариант заблокирован для изменения'
+                : 'Выполнить полный расчёт по выбранному варианту и зафиксировать вариант'
+            }
+          >
+            <Calculator className="w-3.5 h-3.5" />
+            <span>{isVariantLocked && !isMaster ? 'Рассчитано (зафиксировано)' : 'Рассчитать'}</span>
           </button>
 
           <button
@@ -243,6 +293,41 @@ export const TguCalculator: React.FC<TguCalculatorProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Плашка фиксации варианта или нерассчитанных изменений */}
+      {isVariantLocked && !isMaster && (
+        <div
+          data-testid="tgu-variant-locked-banner"
+          className="bg-amber-950/35 border border-amber-500/40 rounded-xl px-4 py-2.5 text-xs text-amber-200 flex items-center justify-between gap-3 print:hidden"
+        >
+          <div className="flex items-center gap-2">
+            <Lock className="w-4 h-4 text-amber-400 shrink-0" />
+            <span>
+              <b>Вариант расчёта зафиксирован после нажатия «Рассчитать»</b> (шифр {calc.fuel.code}, {calc.boiler.name}). Изменение шифра топлива, котла и расчётных параметров заблокировано.
+            </span>
+          </div>
+        </div>
+      )}
+      {!isVariantLocked && isDirty && (
+        <div
+          data-testid="tgu-dirty-banner"
+          className="bg-emerald-950/35 border border-emerald-500/40 rounded-xl px-4 py-2.5 text-xs text-emerald-200 flex items-center justify-between gap-3 print:hidden"
+        >
+          <div className="flex items-center gap-2">
+            <Calculator className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span>
+              Исходные данные изменены ({draftFuel.code} · {draftBoiler.name}). Нажмите кнопку <b>«Рассчитать»</b> для пересчёта всех разделов и фиксации варианта.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onCalculate}
+            className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold shrink-0 cursor-pointer"
+          >
+            Рассчитать
+          </button>
+        </div>
+      )}
 
       {/* Ввод исходных данных (на 1-м листе развёрнут полностью; на расчётных вкладках 2–7 — компактно) */}
       {(activeSection === 'overview' || showCompactParamsBar) && (
@@ -262,8 +347,9 @@ export const TguCalculator: React.FC<TguCalculatorProps> = ({
                 id="tgu-fuel-select"
                 data-testid="tgu-fuel-select"
                 value={input.fuelCode}
+                disabled={isVariantLocked && !isMaster}
                 onChange={(e) => handleFuelChange(e.target.value)}
-                className="w-full rounded-xl bg-slate-950 border border-slate-700 pl-3 pr-8 py-2 text-xs sm:text-sm text-white text-ellipsis outline-none focus:border-orange-500"
+                className="w-full rounded-xl bg-slate-950 border border-slate-700 pl-3 pr-8 py-2 text-xs sm:text-sm text-white text-ellipsis outline-none focus:border-orange-500 disabled:opacity-55 disabled:cursor-not-allowed"
               >
                 <optgroup label="Природные газы (Табл. 2, шифры 31–46)">
                   {gasFuels.map((f) => (
@@ -299,9 +385,10 @@ export const TguCalculator: React.FC<TguCalculatorProps> = ({
               <select
                 id="tgu-boiler-select"
                 data-testid="tgu-boiler-select"
-                value={boiler.id}
+                value={draftBoiler.id}
+                disabled={isVariantLocked && !isMaster}
                 onChange={(e) => handleBoilerChange(e.target.value)}
-                className="w-full rounded-xl bg-slate-950 border border-slate-700 pl-3 pr-8 py-2 text-xs sm:text-sm text-white text-ellipsis outline-none focus:border-orange-500"
+                className="w-full rounded-xl bg-slate-950 border border-slate-700 pl-3 pr-8 py-2 text-xs sm:text-sm text-white text-ellipsis outline-none focus:border-orange-500 disabled:opacity-55 disabled:cursor-not-allowed"
               >
                 {compatibleBoilers.map((b) => (
                   <option key={b.id} value={b.id}>
@@ -322,13 +409,14 @@ export const TguCalculator: React.FC<TguCalculatorProps> = ({
                 id="tgu-vti-pipe-select"
                 data-testid="tgu-vti-pipe-select"
                 value={input.economizerPipeLengthMm}
+                disabled={isVariantLocked && !isMaster}
                 onChange={(e) =>
                   guardEdit(() => ({
                     ...input,
                     economizerPipeLengthMm: Number(e.target.value) as 1500 | 2000 | 2500 | 3000,
                   }))
                 }
-                className="w-full rounded-xl bg-slate-950 border border-slate-700 pl-3 pr-8 py-2 text-xs sm:text-sm text-white text-ellipsis outline-none focus:border-orange-500"
+                className="w-full rounded-xl bg-slate-950 border border-slate-700 pl-3 pr-8 py-2 text-xs sm:text-sm text-white text-ellipsis outline-none focus:border-orange-500 disabled:opacity-55 disabled:cursor-not-allowed"
               >
                 {VTI_ECONOMIZER_PIPES.map((p) => (
                   <option key={p.lengthMm} value={p.lengthMm}>
@@ -351,10 +439,11 @@ export const TguCalculator: React.FC<TguCalculatorProps> = ({
                 min="0.3"
                 max="1.2"
                 value={input.loadRatio}
+                disabled={isVariantLocked && !isMaster}
                 onChange={(e) =>
                   guardEdit(() => ({ ...input, loadRatio: parseFloat(e.target.value) || 1.0 }))
                 }
-                className="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white font-mono tabular-nums outline-none focus:border-orange-500"
+                className="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white font-mono tabular-nums outline-none focus:border-orange-500 disabled:opacity-55 disabled:cursor-not-allowed"
               />
             </div>
 
@@ -369,10 +458,11 @@ export const TguCalculator: React.FC<TguCalculatorProps> = ({
                 min="95"
                 max="260"
                 value={input.exitGasTempC}
+                disabled={isVariantLocked && !isMaster}
                 onChange={(e) =>
                   guardEdit(() => ({ ...input, exitGasTempC: parseFloat(e.target.value) || 140 }))
                 }
-                className="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white font-mono tabular-nums outline-none focus:border-orange-500"
+                className="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white font-mono tabular-nums outline-none focus:border-orange-500 disabled:opacity-55 disabled:cursor-not-allowed"
               />
             </div>
 
@@ -387,10 +477,11 @@ export const TguCalculator: React.FC<TguCalculatorProps> = ({
                 min="20"
                 max="180"
                 value={input.feedWaterTempC}
+                disabled={isVariantLocked && !isMaster}
                 onChange={(e) =>
                   guardEdit(() => ({ ...input, feedWaterTempC: parseFloat(e.target.value) || 100 }))
                 }
-                className="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white font-mono tabular-nums outline-none focus:border-orange-500"
+                className="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white font-mono tabular-nums outline-none focus:border-orange-500 disabled:opacity-55 disabled:cursor-not-allowed"
               />
             </div>
 
@@ -405,10 +496,11 @@ export const TguCalculator: React.FC<TguCalculatorProps> = ({
                 min="20"
                 max="350"
                 value={input.hotAirTempC}
+                disabled={isVariantLocked && !isMaster}
                 onChange={(e) =>
                   guardEdit(() => ({ ...input, hotAirTempC: parseFloat(e.target.value) || 30 }))
                 }
-                className="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white font-mono tabular-nums outline-none focus:border-orange-500"
+                className="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white font-mono tabular-nums outline-none focus:border-orange-500 disabled:opacity-55 disabled:cursor-not-allowed"
               />
             </div>
 
@@ -423,13 +515,14 @@ export const TguCalculator: React.FC<TguCalculatorProps> = ({
                 min="0"
                 max="10"
                 value={input.blowdownPercent}
+                disabled={isVariantLocked && !isMaster}
                 onChange={(e) =>
                   guardEdit(() => ({
                     ...input,
                     blowdownPercent: parseFloat(e.target.value) || 0,
                   }))
                 }
-                className="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white font-mono tabular-nums outline-none focus:border-orange-500"
+                className="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white font-mono tabular-nums outline-none focus:border-orange-500 disabled:opacity-55 disabled:cursor-not-allowed"
               />
             </div>
 
@@ -444,13 +537,14 @@ export const TguCalculator: React.FC<TguCalculatorProps> = ({
                 min="4"
                 max="30"
                 value={input.economizerPipesPerRow}
+                disabled={isVariantLocked && !isMaster}
                 onChange={(e) =>
                   guardEdit(() => ({
                     ...input,
                     economizerPipesPerRow: parseInt(e.target.value, 10) || 10,
                   }))
                 }
-                className="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white font-mono tabular-nums outline-none focus:border-orange-500"
+                className="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white font-mono tabular-nums outline-none focus:border-orange-500 disabled:opacity-55 disabled:cursor-not-allowed"
               />
             </div>
           </div>
@@ -466,7 +560,7 @@ export const TguCalculator: React.FC<TguCalculatorProps> = ({
                   type="text"
                   placeholder="Иванов И. И."
                   value={input.studentName ?? ''}
-                  onChange={(e) => guardEdit(() => ({ ...input, studentName: e.target.value }))}
+                  onChange={(e) => guardEdit(() => ({ ...input, studentName: e.target.value }), true)}
                   className="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white outline-none focus:border-orange-500"
                 />
               </div>
@@ -479,7 +573,7 @@ export const TguCalculator: React.FC<TguCalculatorProps> = ({
                   type="text"
                   placeholder="гр. 11004224"
                   value={input.groupName ?? ''}
-                  onChange={(e) => guardEdit(() => ({ ...input, groupName: e.target.value }))}
+                  onChange={(e) => guardEdit(() => ({ ...input, groupName: e.target.value }), true)}
                   className="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white outline-none focus:border-orange-500"
                 />
               </div>
@@ -494,13 +588,14 @@ export const TguCalculator: React.FC<TguCalculatorProps> = ({
                   min="-20"
                   max="50"
                   value={input.coldAirTempC}
+                  disabled={isVariantLocked && !isMaster}
                   onChange={(e) =>
                     guardEdit(() => ({
                       ...input,
                       coldAirTempC: parseFloat(e.target.value) || 30,
                     }))
                   }
-                  className="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white font-mono tabular-nums outline-none focus:border-orange-500"
+                  className="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white font-mono tabular-nums outline-none focus:border-orange-500 disabled:opacity-55 disabled:cursor-not-allowed"
                 />
               </div>
             </div>
@@ -1170,7 +1265,14 @@ export const TguCalculator: React.FC<TguCalculatorProps> = ({
       {/* =================================================================== */}
       {/* ВКЛАДКА 8: ОТДЕЛЬНЫЙ ПОЛНЫЙ ОТЧЁТ (ГОСТ)                             */}
       {/* =================================================================== */}
-      {activeSection === 'report' && <TguReportView calc={calc} onPrint={onPrintReport} />}
+      {activeSection === 'report' && (
+        <TguReportView
+          calc={calc}
+          isLicensed={isLicensed || isMaster}
+          onRequireLicense={onRequireLicense}
+          onPrint={onPrintReport}
+        />
+      )}
     </div>
   );
 };
