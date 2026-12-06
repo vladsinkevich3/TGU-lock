@@ -8,7 +8,6 @@
 
 import {
   TguFuelVariant,
-  TguFuelCategory,
   FuelEnthalpyRow,
   getTguFuelByCode,
   computeFuelEnthalpyTable,
@@ -91,6 +90,12 @@ export interface GasPassCharacteristicsRow {
   ashConcentration: number;
 }
 
+export interface QCurvePoint {
+  tempC: number;
+  QbKj: number;
+  QtKj: number;
+}
+
 export interface ConvectiveSurfaceResult {
   id: string;
   name: string;
@@ -111,9 +116,17 @@ export interface ConvectiveSurfaceResult {
   heatTransferQtKj: number; // Q_т, кДж/кг (м³)
   discrepancyPercent: number; // |Q_б - Q_т| / Q_б * 100 %
   converged: boolean;
+  /** Детализация промежуточных параметров для листов и отчёта */
+  crossSectionM2: number;
+  gasVolFlowM3s: number;
+  tGasAvgC: number;
+  psiEff: number;
+  hColdLeakKj: number;
+  qCurvePoints: QCurvePoint[];
 }
 
 export interface FormulaStep {
+  sectionNumber: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10;
   section: string;
   number: string;
   title: string;
@@ -121,6 +134,113 @@ export interface FormulaStep {
   substituted: string;
   result: string;
   unit: string;
+}
+
+export interface HThetaChartRow {
+  tempC: number;
+  hAlpha10: number;
+  hAlpha11: number;
+  hAlpha12: number;
+  hAlpha14: number;
+  hAlpha16: number;
+}
+
+export interface TguAerodynamicsResult {
+  boilerGasResistancePa: number;
+  superheaterResistancePa: number;
+  turn90ResistancePa: number;
+  bundle1ResistancePa: number;
+  turn180ResistancePa: number;
+  bundle2ResistancePa: number;
+  economizerResistancePa: number;
+  steelFlueResistancePa: number;
+  brickFlueResistancePa: number;
+  chimneyHeightM: number;
+  chimneyTopDiameterM: number;
+  chimneyResistancePa: number;
+  selfDraftPa: number;
+  furnaceDraftPa: number;
+  totalGasTractHeadPa: number;
+  smokeGasTempC: number;
+  smokeCalcHeadPa: number;
+  smokeCalcFlowM3h: number;
+  smokeCalcPowerKw: number;
+  selectedSmokeModel: string;
+  smokeMotorPowerKw: number;
+  airDuctResistancePa: number;
+  burnerOrGrateResistancePa: number;
+  totalAirTractHeadPa: number;
+  fanCalcHeadPa: number;
+  fanCalcFlowM3h: number;
+  fanCalcPowerKw: number;
+  selectedFanModel: string;
+  fanMotorPowerKw: number;
+}
+
+export interface TguHeatSchemeResult {
+  operatingBoilersCount: number;
+  totalInstalledBoilersCount: number;
+  totalThermalCapacityMW: number;
+  totalThermalCapacityGcalH: number;
+  steamProductionFlowTh: number;
+  condensateReturnRatio: number;
+  condensateReturnTh: number;
+  heatingNetworkLoadMW: number;
+  heatingNetworkFlowTh: number;
+  blowdownFlashSteamTh: number;
+  blowdownDrainTh: number;
+  deaeratorPressureMPa: number;
+  deaeratorTempC: number;
+  deaeratorVentSteamTh: number;
+  deaeratorHeatingSteamTh: number;
+  totalFeedWaterTh: number;
+  selectedDeaeratorModel: string;
+  selectedFeedPumpModel: string;
+  feedPumpFlowM3h: number;
+  feedPumpHeadM: number;
+  feedPumpMotorKw: number;
+}
+
+export interface TguWpuResult {
+  netMakeUpWaterTh: number;
+  rawWaterDemandTh: number;
+  rawWaterHardnessMgEqL: number;
+  stage1FiltersOperating: number;
+  stage1FiltersTotal: number;
+  stage1Model: string;
+  stage1DiameterM: number;
+  stage1AreaEachM2: number;
+  stage1FiltrationVelocityMh: number;
+  stage1CationVolumeEachM3: number;
+  stage1CycleHours: number;
+  stage1RegenPerDay: number;
+  stage1SaltPerRegenKg: number;
+  stage1SaltDailyKg: number;
+  stage2FiltersCount: number;
+  stage2Model: string;
+  stage2FiltrationVelocityMh: number;
+  saltTankVolumeM3: number;
+}
+
+export interface TguTepResult {
+  annualHoursFull: number;
+  annualHeatGeneratedGJ: number;
+  annualHeatDeliveredGJ: number;
+  annualFuelFlow: number;
+  annualRefFuelTons: number;
+  specificRefFuelKgPerGJ: number;
+  specificRefFuelKgPerGcal: number;
+  capitalInvestmentThousandRub: number;
+  annualAmortizationThousandRub: number;
+  annualMaintenanceThousandRub: number;
+  annualPayrollThousandRub: number;
+  annualFuelCostThousandRub: number;
+  annualElectricityCostThousandRub: number;
+  annualWaterCostThousandRub: number;
+  annualOtherCostThousandRub: number;
+  totalAnnualCostThousandRub: number;
+  heatCostPerGJ: number;
+  heatCostPerGcal: number;
 }
 
 export interface TguCourseworkCalculation {
@@ -131,69 +251,75 @@ export interface TguCourseworkCalculation {
   fuelUnitDenom: 'кг' | 'м³';
   fuelRateUnit: 'кг/с' | 'м³/с';
   fuelRateHourUnit: 'т/ч' | 'м³/ч';
-  /** Раздел 1: Объёмы и энтальпии */
+  /** Раздел 2: Объёмы и энтальпии */
   volumes: {
     V0: number;
     VRO2: number;
     VN2_0: number;
     VH2O_0: number;
     Vg0: number;
-    /** Контрольный пересчёт по элементному составу (Табл. 1/2) */
     checkV0: number;
     checkVRO2: number;
     gasPassTable3: GasPassCharacteristicsRow[];
     enthalpyTable6: FuelEnthalpyRow[];
+    hThetaSeries: HThetaChartRow[];
   };
-  /** Раздел 2: Тепловой баланс и расход топлива */
+  /** Раздел 3: Тепловой баланс и расход топлива */
   heatBalance: {
-    Qrp: number; // Располагаемая теплота Q_р^р
-    Hux: number; // Энтальпия уходящих газов H_ух
-    Hxv: number; // Энтальпия холодного воздуха H_х.в.
+    Qrp: number;
+    Hux: number;
+    Hxv: number;
     alphaUx: number;
     q2: number;
     q3: number;
     q4: number;
     q5: number;
     q6: number;
-    etaGross: number; // КПД котла брутто η_к.а.^бр, %
-    phi: number; // Коэффициент сохранения тепла φ
+    etaGross: number;
+    phi: number;
     steamTempC: number;
-    steamEnthalpyKjKg: number; // h_пе или h''
-    boilingWaterEnthalpyKjKg: number; // h_к.в.
-    feedWaterEnthalpyKjKg: number; // h_п.в.
+    steamEnthalpyKjKg: number;
+    boilingWaterEnthalpyKjKg: number;
+    feedWaterEnthalpyKjKg: number;
     D_kgs: number;
     D_blowdown_kgs: number;
-    Qka_kW: number; // Полезная теплота Q_к.а., кВт
-    B_unitPerSec: number; // Полный расход топлива B
-    B_unitPerHour: number; // Полный расход в час
-    Bp_unitPerSec: number; // Расчётный расход топлива B_p
+    Qka_kW: number;
+    Qka_GcalH: number;
+    B_unitPerSec: number;
+    B_unitPerHour: number;
+    Bp_unitPerSec: number;
     Bp_unitPerHour: number;
   };
-  /** Раздел 3: Поверочный расчёт топки */
+  /** Раздел 4: Поверочный расчёт топки */
   furnace: {
     alphaT: number;
-    QT: number; // Полезное тепловыделение в топке Q_T
-    Qair: number; // Тепло, вносимое воздухом Q_в
-    adiabaticTempC: number; // ϑ_а, °C
-    adiabaticTempK: number; // T_а, К
-    furnaceExitTempC: number; // ϑ_т'', °C
-    furnaceExitTempK: number; // T_т'', К
-    Vccp: number; // Средняя теплоёмкость Vc_ср
-    psiMean: number; // Ψ_ср
-    paramM: number; // M
-    effectiveLayerM: number; // s
-    boltzmannBo: number; // Bo
-    kGas: number; // k_г
-    flameEmissivity: number; // a_ф
-    furnaceEmissivity: number; // a_т
-    radiantHeatQl: number; // Q_л, кДж/(кг или м³)
-    furnaceThermalTensionAreaKWm2: number; // q_F (тепловое напряжение стен), кВт/м²
-    furnaceVolumeHeatLoadKWm3: number; // q_V (тепловое напряжение объёма топки), кВт/м³
-    grateHeatLoadKWm2: number | null; // q_R, кВт/м² (для слоевых топок)
+    deltaAlphaFurnace: number;
+    HhotAir: number;
+    QT: number;
+    Qair: number;
+    adiabaticTempC: number;
+    adiabaticTempK: number;
+    furnaceExitTempC: number;
+    furnaceExitTempK: number;
+    Vccp: number;
+    psiMean: number;
+    paramM: number;
+    effectiveLayerM: number;
+    boltzmannBo: number;
+    kGas: number;
+    kSoot: number;
+    kTotal: number;
+    flameEmissivity: number;
+    furnaceEmissivity: number;
+    hExitKj: number;
+    radiantHeatQl: number;
+    furnaceThermalTensionAreaKWm2: number;
+    furnaceVolumeHeatLoadKWm3: number;
+    grateHeatLoadKWm2: number | null;
     discrepancyPercent: number;
     converged: boolean;
   };
-  /** Разделы 4–5: Конвективные поверхности и пароперегреватель */
+  /** Раздел 5: Конвективные поверхности и пароперегреватель */
   convective: {
     superheater?: ConvectiveSurfaceResult;
     bundle1: ConvectiveSurfaceResult;
@@ -210,11 +336,16 @@ export interface TguCourseworkCalculation {
     isNonBoilingSafe: boolean;
     waterEnthalpyInKjKg: number;
     waterEnthalpyOutKjKg: number;
+    hGasInKj: number;
+    hGasOutKj: number;
     QeconomizerKjPerFuel: number;
     QeconomizerKW: number;
     pipesPerRowN1: number;
+    waterParallelBranches: number;
     waterVelocityMs: number;
     gasVelocityMs: number;
+    gasLiveSectionM2: number;
+    gasVolFlowM3s: number;
     logMeanDeltaTC: number;
     heatCoeffKE: number;
     requiredSurfaceM2: number;
@@ -223,10 +354,11 @@ export interface TguCourseworkCalculation {
     installedSurfaceM2: number;
     totalMassKg: number;
     waterMassFlowKgs: number;
+    econQtKj: number;
     discrepancyPercent: number;
     converged: boolean;
   };
-  /** Разделы 7–8: Аэродинамическая оценка и ВПУ */
+  /** Краткая сводка по расходу ТДМ и воды (для совместимости) */
   auxiliaries: {
     flueGasFlowM3s: number;
     airFlowM3s: number;
@@ -235,14 +367,22 @@ export interface TguCourseworkCalculation {
     blowdownWaterKgs: number;
     rawWaterDemandKgs: number;
   };
-  /** Полный перечень формул с подставленными числами */
+  /** Раздел 7: Полный аэродинамический расчёт и подбор ТДМ */
+  aerodynamics: TguAerodynamicsResult;
+  /** Раздел 8: Принципиальная тепловая схема котельной */
+  heatScheme: TguHeatSchemeResult;
+  /** Раздел 9: Водоподготовительная установка (ВПУ) */
+  wpu: TguWpuResult;
+  /** Раздел 10: Технико-экономические показатели (ТЭП) */
+  tep: TguTepResult;
+  /** Полный структурированный перечень формул с подставленными числами */
   formulas: FormulaStep[];
   /** Итоговая сходимость всего проекта */
   overallConverged: boolean;
   summaryNotes: string[];
 }
 
-/** Температура насыщения и энтальпии воды/пара по давлению (0.2..3.0 МПа) */
+/** Температура насыщения и энтальпии воды/пара по давлению (0.2..3.5 МПа) */
 function getSteamTableProperties(pressureMPa: number, outletTempC: number, isHotWater: boolean) {
   if (isHotWater) {
     return {
@@ -253,7 +393,6 @@ function getSteamTableProperties(pressureMPa: number, outletTempC: number, isHot
     };
   }
   const p = Math.max(0.2, Math.min(3.5, pressureMPa));
-  // Аппроксимация кривой насыщения воды и пара (погрешность <0.3 °C в 0.5..3.0 МПа: при 1.38 МПа -> 194.4 °C, при 2.36 МПа -> 221.0 °C)
   const tsC = 100 * Math.pow(p / 0.101325, 0.2545);
   const hWaterSat = 4.21 * tsC + 8.0;
   const latent = 2501 - 2.38 * tsC - 0.0018 * tsC * tsC;
@@ -277,22 +416,17 @@ function logMeanDeltaT(dtLarge: number, dtSmall: number): number {
   return (a - b) / Math.log(a / b);
 }
 
-/** Расчёт теоретических объёмов V^0 и V_RO2 прямо по составу (для проверки Табл. 1/2) */
 function computeStoichiometricCheck(fuel: TguFuelVariant): { checkV0: number; checkVRO2: number } {
   if (fuel.gas) {
     const g = fuel.gas;
-    // (1.1'): V0 = 0.0476 * (2*CH4 + 3.5*C2H6 + 5*C3H8 + 6.5*C4H10 + 8*C5H12)
     const checkV0 =
       0.0476 * (2 * g.CH4 + 3.5 * g.C2H6 + 5 * g.C3H8 + 6.5 * g.C4H10 + 8 * g.C5H12);
-    // (1.2'): VRO2 = 0.01 * (CO2 + CH4 + 2*C2H6 + 3*C3H8 + 4*C4H10 + 5*C5H12)
     const checkVRO2 =
       0.01 * (g.CO2 + g.CH4 + 2 * g.C2H6 + 3 * g.C3H8 + 4 * g.C4H10 + 5 * g.C5H12);
     return { checkV0, checkVRO2 };
   }
   const sl = fuel.solidLiquid!;
-  // (1.1): V0 = 0.0889*(Cp + 0.375*Sp) + 0.265*Hp - 0.0333*Op
   const checkV0 = 0.0889 * (sl.Cp + 0.375 * sl.Sp) + 0.265 * sl.Hp - 0.0333 * sl.Op;
-  // (1.2): VRO2 = 0.01866*(Cp + 0.375*Sp)
   const checkVRO2 = 0.01866 * (sl.Cp + 0.375 * sl.Sp);
   return { checkV0, checkVRO2 };
 }
@@ -328,7 +462,7 @@ function computePassRow(
   const rp = rRO2 + rH2O;
   const fuelMassBase =
     fuel.category === 'gas'
-      ? 0.745 // средняя плотность природного газа, кг/м³
+      ? 0.745
       : 1 - (fuel.solidLiquid?.Ap ?? 0) / 100;
   const Gg = fuelMassBase + 1.306 * alphaAvg * fuel.V0;
   const ashConc =
@@ -353,7 +487,6 @@ function computePassRow(
   };
 }
 
-/** Решение температуры газа ϑ_г по заданной энтальпии H_г(ϑ, α) методом бисекции */
 function solveTempFromEnthalpy(
   fuel: TguFuelVariant,
   targetEnthalpyKj: number,
@@ -374,7 +507,6 @@ function solveTempFromEnthalpy(
   return (lo + hi) / 2;
 }
 
-/** Расчёт конвективного пучка / пароперегревателя (согласование уравнений баланса и теплопередачи) */
 function solveConvectiveSurface(params: {
   id: string;
   name: string;
@@ -392,7 +524,6 @@ function solveConvectiveSurface(params: {
   pitchS1d: number;
   psiEff: number;
   Bp: number;
-  /** Подача внутреннего α_2 (напр., для пароперегревателя ~800 Вт/(м²·К)) */
   steamSideAlpha2?: number;
 }): ConvectiveSurfaceResult {
   const {
@@ -427,7 +558,6 @@ function solveConvectiveSurface(params: {
     const gasVolFlow = (Bp * Vg * (tGasAvg + 273.15)) / 273.15;
     const wGas = gasVolFlow / Math.max(0.25, crossSectionM2);
 
-    // Поперечное омывание коридорного/шахматного пучка труб (ф. 4.6–4.8)
     const nuFactor = fuel.category === 'coal' ? 0.24 : 0.27;
     const alphaK =
       nuFactor *
@@ -436,7 +566,6 @@ function solveConvectiveSurface(params: {
       Math.pow(0.05 / tubeDiameterM, 0.35) *
       Math.min(1.15, Math.max(0.88, 1.05 - 0.04 * (pitchS1d - 2.0)));
 
-    // Лучистый теплообмен в конвективном газоходе α_л (ф. 4.9)
     const rRO2 = fuel.VRO2 / Vg;
     const rH2O = (fuel.VH2O_0 + 0.0161 * (alphaAvg - 1) * fuel.V0) / Vg;
     const beamM = 1.6 * tubeDiameterM * (pitchS1d - 0.6);
@@ -458,12 +587,10 @@ function solveConvectiveSurface(params: {
     const dtSmall = Math.max(5, tGasOut - mediumTempInC);
     const deltaT = logMeanDeltaT(dtLarge, dtSmall);
 
-    // k в Вт/(м²·К) -> в кВт/(м²·К) делением на 1000
     const Qt = ((kOverall / 1000) * surfaceAreaM2 * deltaT) / Math.max(1e-6, Bp);
-    return { wGas, alphaK, alphaL, kOverall, deltaT, Qt };
+    return { wGas, gasVolFlow, tGasAvg, alphaK, alphaL, kOverall, deltaT, Qt };
   };
 
-  // Решаем совместное равенство Q_б(tOut) = Q_т(tOut) методом бисекции по tOut
   let lo = mediumTempInC + 10;
   let hi = gasTempInC - 5;
   for (let iter = 0; iter < 38; iter++) {
@@ -483,6 +610,18 @@ function solveConvectiveSurface(params: {
   const Qb = phi * (hIn - hOut + hColdLeak);
   const ht = evalHeatTransfer(tOut);
   const discrepancyPercent = Qb > 0 ? (Math.abs(Qb - ht.Qt) / Qb) * 100 : 0;
+
+  // Кривая Q_б(ϑ″) и Q_т(ϑ″) для графического контроля на листе 3
+  const qCurvePoints: QCurvePoint[] = [];
+  const spanMin = Math.max(mediumTempInC + 25, Math.round((tOut - 75) / 10) * 10);
+  const spanMax = Math.min(gasTempInC - 15, Math.round((tOut + 75) / 10) * 10);
+  for (let k = 0; k < 5; k++) {
+    const tempSample = Math.round(spanMin + ((spanMax - spanMin) * k) / 4);
+    const hSample = getActualFlueGasEnthalpy(fuel, tempSample, alphaOut, ashCarryoverRatio);
+    const qbSample = phi * (hIn - hSample + hColdLeak);
+    const qtSample = evalHeatTransfer(tempSample).Qt;
+    qCurvePoints.push({ tempC: tempSample, QbKj: qbSample, QtKj: qtSample });
+  }
 
   return {
     id,
@@ -504,11 +643,40 @@ function solveConvectiveSurface(params: {
     heatTransferQtKj: ht.Qt,
     discrepancyPercent,
     converged: discrepancyPercent <= 5.0,
+    crossSectionM2,
+    gasVolFlowM3s: ht.gasVolFlow,
+    tGasAvgC: ht.tGasAvg,
+    psiEff,
+    hColdLeakKj: hColdLeak,
+    qCurvePoints,
   };
 }
 
+function pickStandardMotorKw(requiredKw: number): number {
+  const motors = [2.2, 3.0, 4.0, 5.5, 7.5, 11.0, 15.0, 18.5, 22.0, 30.0, 37.0, 45.0, 55.0, 75.0, 90.0, 110.0];
+  const withMargin = requiredKw * 1.15;
+  return motors.find((m) => m >= withMargin) ?? 110.0;
+}
+
+function selectSmokeExhausterModel(flowM3h: number, headPa: number): string {
+  if (flowM3h <= 8500 && headPa <= 1800) return 'ДН-6,3 (n = 1500 об/мин)';
+  if (flowM3h <= 15500 && headPa <= 2200) return 'ДН-8 (n = 1500 об/мин)';
+  if (flowM3h <= 22000 && headPa <= 2600) return 'ДН-9 (n = 1500 об/мин)';
+  if (flowM3h <= 32000 && headPa <= 3100) return 'ДН-10 (n = 1500 об/мин)';
+  if (flowM3h <= 48000 && headPa <= 3500) return 'ДН-11,2 (n = 1000 об/мин)';
+  return 'ДН-12,5 (n = 1000 об/мин)';
+}
+
+function selectForcedFanModel(flowM3h: number, headPa: number): string {
+  if (flowM3h <= 7000 && headPa <= 1600) return 'ВД-6 (n = 1500 об/мин)';
+  if (flowM3h <= 14000 && headPa <= 2100) return 'ВД-8 (n = 1500 об/мин)';
+  if (flowM3h <= 21000 && headPa <= 2600) return 'ВДН-9 (n = 1500 об/мин)';
+  if (flowM3h <= 30000 && headPa <= 3000) return 'ВДН-10 (n = 1500 об/мин)';
+  return 'ВДН-11,2 (n = 1000 об/мин)';
+}
+
 /**
- * Основная функция теплового расчёта котлоагрегата по методике БНТУ (Карницкий, Руденков, Чиж)
+ * Основная функция теплового и аэродинамического расчёта котлоагрегата по методике БНТУ (2005)
  */
 export function calculateTguCoursework(rawInput: TguCourseworkInput): TguCourseworkCalculation {
   const input: TguCourseworkInput = {
@@ -533,7 +701,7 @@ export function calculateTguCoursework(rawInput: TguCourseworkInput): TguCoursew
   const fuelRateUnit: 'кг/с' | 'м³/с' = isGas ? 'м³/с' : 'кг/с';
   const fuelRateHourUnit: 'т/ч' | 'м³/ч' = isGas ? 'м³/ч' : 'т/ч';
 
-  // --- Раздел 1: Объёмы, газовый тракт (Таблица 3) и энтальпии ---
+  // --- Раздел 2: Объёмы, газовый тракт (Таблица 3) и энтальпии (Табл. 6–7) ---
   const { checkV0, checkVRO2 } = computeStoichiometricCheck(fuel);
   const alphaFurnace =
     input.alphaFurnaceOverride !== undefined
@@ -549,14 +717,11 @@ export function calculateTguCoursework(rawInput: TguCourseworkInput): TguCoursew
   const gasPassTable3: GasPassCharacteristicsRow[] = [];
   let curAlpha = alphaFurnace;
 
-  // Топка (на выходе α_т'')
   gasPassTable3.push(
     computePassRow('furnace', 'Топка', curAlpha - deltaAlphaFurnace, deltaAlphaFurnace, fuel, furnacePreset.ashCarryoverRatio)
   );
 
-  // Пароперегреватель (если есть в котле)
   let alphaSuperIn = curAlpha;
-  let alphaSuperOut = curAlpha;
   if (boiler.superheaterM2 > 0) {
     gasPassTable3.push(
       computePassRow(
@@ -570,10 +735,8 @@ export function calculateTguCoursework(rawInput: TguCourseworkInput): TguCoursew
     );
     alphaSuperIn = curAlpha;
     curAlpha = Number((curAlpha + TABLE_4_AIR_LEAKS.superheater).toFixed(3));
-    alphaSuperOut = curAlpha;
   }
 
-  // I конвективный пучок
   const alphaBundle1In = curAlpha;
   gasPassTable3.push(
     computePassRow(
@@ -586,9 +749,7 @@ export function calculateTguCoursework(rawInput: TguCourseworkInput): TguCoursew
     )
   );
   curAlpha = Number((curAlpha + TABLE_4_AIR_LEAKS.bundle1).toFixed(3));
-  const alphaBundle1Out = curAlpha;
 
-  // II конвективный пучок
   const alphaBundle2In = curAlpha;
   gasPassTable3.push(
     computePassRow(
@@ -601,9 +762,7 @@ export function calculateTguCoursework(rawInput: TguCourseworkInput): TguCoursew
     )
   );
   curAlpha = Number((curAlpha + TABLE_4_AIR_LEAKS.bundle2).toFixed(3));
-  const alphaBundle2Out = curAlpha;
 
-  // Водяной экономайзер ВТИ (чугунный в металлической обшивке Δα = 0.10)
   const alphaEconIn = curAlpha;
   gasPassTable3.push(
     computePassRow(
@@ -619,9 +778,17 @@ export function calculateTguCoursework(rawInput: TguCourseworkInput): TguCoursew
   const alphaUx = curAlpha;
 
   const enthalpyTable6 = computeFuelEnthalpyTable(fuel);
+  const hThetaSeries: HThetaChartRow[] = enthalpyTable6.map((row) => ({
+    tempC: row.tempC,
+    hAlpha10: Math.round(getActualFlueGasEnthalpy(fuel, row.tempC, 1.0, furnacePreset.ashCarryoverRatio)),
+    hAlpha11: Math.round(getActualFlueGasEnthalpy(fuel, row.tempC, 1.1, furnacePreset.ashCarryoverRatio)),
+    hAlpha12: Math.round(getActualFlueGasEnthalpy(fuel, row.tempC, 1.2, furnacePreset.ashCarryoverRatio)),
+    hAlpha14: Math.round(getActualFlueGasEnthalpy(fuel, row.tempC, 1.4, furnacePreset.ashCarryoverRatio)),
+    hAlpha16: Math.round(getActualFlueGasEnthalpy(fuel, row.tempC, 1.6, furnacePreset.ashCarryoverRatio)),
+  }));
 
-  // --- Раздел 2: Тепловой баланс котлоагрегата ---
-  const Qrp = fuel.Qnp; // при t_т = t_х.в. и отсутствии парового распыливания мазута
+  // --- Раздел 3: Тепловой баланс котлоагрегата ---
+  const Qrp = fuel.Qnp;
   const Hux = getActualFlueGasEnthalpy(fuel, input.exitGasTempC, alphaUx, furnacePreset.ashCarryoverRatio);
   const Hxv = getAirEnthalpyHv0(fuel, input.coldAirTempC);
   const q3 = furnacePreset.q3Percent;
@@ -664,12 +831,13 @@ export function calculateTguCoursework(rawInput: TguCourseworkInput): TguCoursew
     D_kgs = Qka_kW / (4.19 * dTWater);
   }
 
+  const Qka_GcalH = Qka_kW * 0.00086;
   const B_unitPerSec = Qka_kW / (Qrp * (etaGross / 100));
   const Bp_unitPerSec = B_unitPerSec * (1 - q4 / 100);
   const B_unitPerHour = isGas ? B_unitPerSec * 3600 : B_unitPerSec * 3.6;
   const Bp_unitPerHour = isGas ? Bp_unitPerSec * 3600 : Bp_unitPerSec * 3.6;
 
-  // --- Раздел 3: Поверочный расчёт топки (ф. 3.1–3.22) ---
+  // --- Раздел 4: Поверочный расчёт топки ---
   const HhotAir = getAirEnthalpyHv0(fuel, input.hotAirTempC);
   const Qair =
     (alphaFurnace - deltaAlphaFurnace) * HhotAir + deltaAlphaFurnace * Hxv;
@@ -689,7 +857,6 @@ export function calculateTguCoursework(rawInput: TguCourseworkInput): TguCoursew
   const sLayer = boiler.effectiveLayerM;
   const pGasMPa = 0.1;
 
-  // Поглощающая способность и степень черноты факела (ф. 3.10–3.15)
   const calcFurnaceIteration = (tExitC: number) => {
     const tExitK = tExitC + 273.15;
     const hExit = getActualFlueGasEnthalpy(
@@ -700,14 +867,12 @@ export function calculateTguCoursework(rawInput: TguCourseworkInput): TguCoursew
     );
     const Vccp = (QT - hExit) / Math.max(10, adiabaticTempC - tExitC);
 
-    // Коэффициент ослабления трёхатомных газов k_г
     const kGas =
       ((0.78 + 1.6 * furnacePass.rH2O) /
         Math.sqrt(Math.max(0.01, furnacePass.rp * pGasMPa * sLayer)) -
         0.1) *
       (1 - 0.37 * (tExitK / 1000));
 
-    // Коэффициент ослабления сажистыми частицами (для мазута и газа) или золой (для угля)
     const kSoot =
       fuel.category === 'mazut'
         ? 0.28 * (2 - alphaFurnace) * (1.6 * (tExitK / 1000) - 0.5)
@@ -727,7 +892,7 @@ export function calculateTguCoursework(rawInput: TguCourseworkInput): TguCoursew
     const furnaceEmissivity =
       flameEmissivity / (flameEmissivity + (1 - flameEmissivity) * psiMean);
 
-    const sigma0 = 5.67e-11; // кВт/(м²·К^4)
+    const sigma0 = 5.67e-11;
     const boltzmannBo =
       (phi * Bp_unitPerSec * Vccp) /
       Math.max(1e-12, sigma0 * boiler.furnaceWallsAreaM2 * psiMean * Math.pow(adiabaticTempK, 3));
@@ -736,10 +901,9 @@ export function calculateTguCoursework(rawInput: TguCourseworkInput): TguCoursew
     const calcTempK = adiabaticTempK / (paramM * Math.pow(ratio, 0.6) + 1);
     const calcTempC = calcTempK - 273.15;
 
-    return { calcTempC, calcTempK, Vccp, kGas, flameEmissivity, furnaceEmissivity, boltzmannBo, hExit };
+    return { calcTempC, calcTempK, Vccp, kGas, kSoot, kTotal, flameEmissivity, furnaceEmissivity, boltzmannBo, hExit };
   };
 
-  // Итерационный подбор ϑ_т'' до сходимости < 0.2 °C
   let tLow = 650;
   let tHigh = adiabaticTempC - 50;
   let furnIter = calcFurnaceIteration(1050);
@@ -765,7 +929,7 @@ export function calculateTguCoursework(rawInput: TguCourseworkInput): TguCoursew
       ? (Bp_unitPerSec * Qrp) / boiler.grateAreaM2
       : null;
 
-  // --- Раздел 4–5: Пароперегреватель и I, II конвективные пучки ---
+  // --- Раздел 5: Пароперегреватель и I, II конвективные пучки ---
   const psiTable = TABLE_17_CONVECTIVE_PSI[fuel.category];
   let curGasTempC = furnaceExitTempC;
   let superheaterResult: ConvectiveSurfaceResult | undefined;
@@ -833,7 +997,7 @@ export function calculateTguCoursework(rawInput: TguCourseworkInput): TguCoursew
     Bp: Bp_unitPerSec,
   });
 
-  // --- Раздел 6: Расчёт чугунного водяного экономайзера ВТИ (ф. 6.1–6.6) ---
+  // --- Раздел 6: Чугунный водяной экономайзер ВТИ ---
   const econGasTempInC = bundle2Result.gasTempOutC;
   const econGasTempOutC = input.exitGasTempC;
   const hEconGasIn = getActualFlueGasEnthalpy(
@@ -861,7 +1025,6 @@ export function calculateTguCoursework(rawInput: TguCourseworkInput): TguCoursew
   const subcoolingMarginC = boilingTempC - econWaterTempOutC;
   const isNonBoilingSafe = subcoolingMarginC >= 20;
 
-  // Скорость воды в трубах экономайзера w_в (с учётом схемы последовательно-параллельного включения ходов n_х) и газов w_г (Табл. 17)
   const n1 = input.economizerPipesPerRow;
   const waterParallelBranches = Math.max(1, Math.min(4, Math.round(waterMassFlowKgs / 1.35)));
   const waterFlowM3s = waterMassFlowKgs / 940;
@@ -872,7 +1035,6 @@ export function calculateTguCoursework(rawInput: TguCourseworkInput): TguCoursew
   const gasLiveSectionM2 = n1 * economizerPipe.gasCrossSectionPerPipeM2;
   const econGasVelocityMs = gasVolFlowEcon / Math.max(0.2, gasLiveSectionM2);
 
-  // Коэффициент теплопередачи чугунного ребристого экономайзера ВТИ k_э (ф. 6.4)
   const alphaGasEcon =
     11.5 * Math.pow(Math.max(1.5, econGasVelocityMs), 0.65) * psiTable.economizer;
   const heatCoeffKE = Math.max(12, Math.min(48, alphaGasEcon));
@@ -895,7 +1057,7 @@ export function calculateTguCoursework(rawInput: TguCourseworkInput): TguCoursew
   const econDiscrepancyPercent =
     QeconKjPerFuel > 0 ? (Math.abs(econQtKj - QeconKjPerFuel) / QeconKjPerFuel) * 100 : 0;
 
-  // --- Разделы 7–8: Расходы воздуха, газов (ТДМ) и ВПУ ---
+  // --- Раздел 7: Аэродинамический расчёт трактов и выбор тягодутьевых машин ---
   const flueGasFlowM3s =
     (Bp_unitPerSec * econPass.Vg * (econGasTempOutC + 273.15)) / 273.15;
   const airFlowM3s =
@@ -904,25 +1066,321 @@ export function calculateTguCoursework(rawInput: TguCourseworkInput): TguCoursew
   const recommendedFanMarginFlowM3h = airFlowM3s * 3600 * 1.1;
   const recommendedSmokeMarginFlowM3h = flueGasFlowM3s * 3600 * 1.1;
 
-  // Пересчёт сходимости для топки (сравнение принятого и вычисленного ϑ_т'')
+  const rhoGasNormal = 1.29;
+  const calcDynPressure = (tempC: number, velocityMs: number) =>
+    0.5 * (rhoGasNormal * (273.15 / (tempC + 273.15))) * velocityMs * velocityMs;
+
+  const furnaceDraftPa = 50; // разрежение в верхней части топки Δh_т = 50 Па
+  const superheaterResistancePa = superheaterResult
+    ? 4.2 * calcDynPressure(superheaterResult.tGasAvgC, superheaterResult.gasVelocityMs)
+    : 0;
+  const turn90ResistancePa = 1.5 * calcDynPressure(bundle1Result.gasTempInC, bundle1Result.gasVelocityMs);
+  const bundle1ResistancePa =
+    11.5 * calcDynPressure(bundle1Result.tGasAvgC, bundle1Result.gasVelocityMs);
+  const turn180ResistancePa = 2.0 * calcDynPressure(bundle1Result.gasTempOutC, bundle1Result.gasVelocityMs);
+  const bundle2ResistancePa =
+    10.2 * calcDynPressure(bundle2Result.tGasAvgC, bundle2Result.gasVelocityMs);
+  const boilerGasResistancePa =
+    superheaterResistancePa + turn90ResistancePa + bundle1ResistancePa + turn180ResistancePa + bundle2ResistancePa;
+
+  const economizerResistancePa =
+    rowCountZ2 * 1.15 * calcDynPressure(econGasAvgC, econGasVelocityMs);
+
+  const flueVelocityMs = Math.max(8, Math.min(14, 9.5 + 0.08 * boiler.nominalCapacity));
+  const steelFlueResistancePa =
+    (1.8 + 0.025 * 12) * calcDynPressure(econGasTempOutC, flueVelocityMs);
+  const brickFlueResistancePa =
+    (1.2 + 0.03 * 10) * calcDynPressure(econGasTempOutC - 5, flueVelocityMs * 0.85);
+
+  const chimneyHeightM = boiler.nominalCapacity >= 20 ? 45 : boiler.nominalCapacity >= 10 ? 35 : 30;
+  const chimneyTopDiameterM = Number(
+    Math.max(0.8, Math.sqrt((4 * flueGasFlowM3s * 2) / (Math.PI * 14))).toFixed(2)
+  );
+  const chimneyVelocityMs = (flueGasFlowM3s * 2) / ((Math.PI * chimneyTopDiameterM * chimneyTopDiameterM) / 4);
+  const chimneyResistancePa =
+    (0.025 * (chimneyHeightM / chimneyTopDiameterM) + 1.0) *
+    calcDynPressure(econGasTempOutC - 8, chimneyVelocityMs);
+  const rhoAirAmbient = 1.293 * (273.15 / (273.15 + 20));
+  const rhoChimneyGas = rhoGasNormal * (273.15 / (273.15 + econGasTempOutC - 8));
+  const selfDraftPa = Math.max(15, chimneyHeightM * (rhoAirAmbient - rhoChimneyGas) * 9.81);
+
+  const totalGasTractHeadPa = Math.max(
+    180,
+    furnaceDraftPa +
+      boilerGasResistancePa +
+      economizerResistancePa +
+      steelFlueResistancePa +
+      brickFlueResistancePa +
+      chimneyResistancePa -
+      selfDraftPa
+  );
+  const smokeCalcFlowM3h = recommendedSmokeMarginFlowM3h;
+  const smokeCalcHeadPa =
+    totalGasTractHeadPa * 1.18 * ((273.15 + 200) / (273.15 + econGasTempOutC));
+  const smokeCalcPowerKw = ((smokeCalcFlowM3h / 3600) * totalGasTractHeadPa * 1.18) / (1000 * 0.68);
+  const selectedSmokeModel = selectSmokeExhausterModel(smokeCalcFlowM3h, smokeCalcHeadPa);
+  const smokeMotorPowerKw = pickStandardMotorKw(smokeCalcPowerKw);
+
+  const airDuctVelocityMs = 10.5;
+  const airDuctResistancePa =
+    4.5 * 0.5 * (rhoGasNormal * (273.15 / (273.15 + input.coldAirTempC))) * airDuctVelocityMs * airDuctVelocityMs;
+  const burnerOrGrateResistancePa =
+    fuel.category === 'coal' && boiler.grateAreaM2 > 0 ? 920 : 720;
+  const totalAirTractHeadPa = airDuctResistancePa + burnerOrGrateResistancePa;
+  const fanCalcFlowM3h = recommendedFanMarginFlowM3h;
+  const fanCalcHeadPa = totalAirTractHeadPa * 1.2;
+  const fanCalcPowerKw = ((fanCalcFlowM3h / 3600) * fanCalcHeadPa) / (1000 * 0.72);
+  const selectedFanModel = selectForcedFanModel(fanCalcFlowM3h, fanCalcHeadPa);
+  const fanMotorPowerKw = pickStandardMotorKw(fanCalcPowerKw);
+
+  const aerodynamics: TguAerodynamicsResult = {
+    boilerGasResistancePa,
+    superheaterResistancePa,
+    turn90ResistancePa,
+    bundle1ResistancePa,
+    turn180ResistancePa,
+    bundle2ResistancePa,
+    economizerResistancePa,
+    steelFlueResistancePa,
+    brickFlueResistancePa,
+    chimneyHeightM,
+    chimneyTopDiameterM,
+    chimneyResistancePa,
+    selfDraftPa,
+    furnaceDraftPa,
+    totalGasTractHeadPa,
+    smokeGasTempC: econGasTempOutC,
+    smokeCalcHeadPa,
+    smokeCalcFlowM3h,
+    smokeCalcPowerKw,
+    selectedSmokeModel,
+    smokeMotorPowerKw,
+    airDuctResistancePa,
+    burnerOrGrateResistancePa,
+    totalAirTractHeadPa,
+    fanCalcHeadPa,
+    fanCalcFlowM3h,
+    fanCalcPowerKw,
+    selectedFanModel,
+    fanMotorPowerKw,
+  };
+
+  // --- Раздел 8: Принципиальная тепловая схема котельной ---
+  const operatingBoilersCount = 2;
+  const totalInstalledBoilersCount = 3; // 2 рабочих + 1 резервный
+  const totalThermalCapacityMW = (heatBalance_QkaMW(Qka_kW)) * operatingBoilersCount;
+  const totalThermalCapacityGcalH = totalThermalCapacityMW * 0.86;
+  const nominalSteamThPerBoiler =
+    boiler.type === 'steam' ? boiler.nominalCapacity * input.loadRatio : 0;
+  const steamProductionFlowTh = nominalSteamThPerBoiler * 0.45 * operatingBoilersCount;
+  const condensateReturnRatio = boiler.type === 'steam' ? 0.75 : 0;
+  const condensateReturnTh = steamProductionFlowTh * condensateReturnRatio;
+  const heatingNetworkLoadMW = totalThermalCapacityMW * (boiler.type === 'steam' ? 0.55 : 1.0);
+  const heatingNetworkFlowTh = (heatingNetworkLoadMW * 1000) / (4.19 * 25); // t1=95, t2=70 °C -> Δt=25 °C
+  const blowdownAllBoilersTh = D_blowdown_kgs * 3.6 * operatingBoilersCount;
+  const deaeratorPressureMPa = 0.12;
+  const deaeratorTempC = 104.3;
+  const blowdownFlashFraction =
+    boiler.type === 'steam'
+      ? Math.max(0.05, (steamProps.hWaterSat - 439.4) / 2245)
+      : 0;
+  const blowdownFlashSteamTh = blowdownAllBoilersTh * blowdownFlashFraction;
+  const blowdownDrainTh = blowdownAllBoilersTh - blowdownFlashSteamTh;
+  const totalBoilerFeedSteamTh =
+    (boiler.type === 'steam' ? D_kgs * 3.6 : 0) * operatingBoilersCount + blowdownAllBoilersTh;
+  const totalFeedWaterTh =
+    boiler.type === 'steam'
+      ? totalBoilerFeedSteamTh
+      : heatingNetworkFlowTh * 0.008 + D_kgs * 3.6 * operatingBoilersCount;
+  const deaeratorVentSteamTh = Math.max(0.03, totalFeedWaterTh * 0.002);
+  const deaeratorHeatingSteamTh = Math.max(
+    0.1,
+    ((totalFeedWaterTh * (437 - 4.19 * 55)) / 2245) * 1.02 - blowdownFlashSteamTh
+  );
+
+  const selectedDeaeratorModel =
+    totalFeedWaterTh <= 15
+      ? 'ДА-15/4'
+      : totalFeedWaterTh <= 25
+      ? 'ДА-25/8'
+      : totalFeedWaterTh <= 50
+      ? 'ДА-50/15'
+      : 'ДА-100/25';
+  const feedPumpFlowM3h = Math.max(8, totalFeedWaterTh * 1.15);
+  const feedPumpHeadM = Math.round((boiler.pressureMPa * 102) * 1.28);
+  const feedPumpMotorKw = pickStandardMotorKw((feedPumpFlowM3h / 3600) * feedPumpHeadM * 9.81 / 0.7);
+  const selectedFeedPumpModel =
+    feedPumpFlowM3h <= 16
+      ? 'ЦНС 13-175'
+      : feedPumpFlowM3h <= 42
+      ? 'ЦНС 38-176'
+      : feedPumpFlowM3h <= 65
+      ? 'ЦНС 60-165'
+      : 'ЦНС 105-196';
+
+  const heatScheme: TguHeatSchemeResult = {
+    operatingBoilersCount,
+    totalInstalledBoilersCount,
+    totalThermalCapacityMW,
+    totalThermalCapacityGcalH,
+    steamProductionFlowTh,
+    condensateReturnRatio,
+    condensateReturnTh,
+    heatingNetworkLoadMW,
+    heatingNetworkFlowTh,
+    blowdownFlashSteamTh,
+    blowdownDrainTh,
+    deaeratorPressureMPa,
+    deaeratorTempC,
+    deaeratorVentSteamTh,
+    deaeratorHeatingSteamTh,
+    totalFeedWaterTh,
+    selectedDeaeratorModel,
+    selectedFeedPumpModel,
+    feedPumpFlowM3h,
+    feedPumpHeadM,
+    feedPumpMotorKw,
+  };
+
+  // --- Раздел 9: Водоподготовительная установка (двухступенчатое Na-катионирование) ---
+  const netMakeUpWaterTh =
+    boiler.type === 'steam'
+      ? Math.max(0.5, (steamProductionFlowTh - condensateReturnTh) + blowdownAllBoilersTh + deaeratorVentSteamTh + heatingNetworkFlowTh * 0.005)
+      : Math.max(0.5, heatingNetworkFlowTh * 0.012);
+  const rawWaterDemandTh = netMakeUpWaterTh * 1.08;
+  const rawWaterHardnessMgEqL = 4.5;
+  const stage1FiltersOperating = 2;
+  const stage1FiltersTotal = 3;
+  const stage1DiameterM =
+    rawWaterDemandTh <= 12 ? 0.7 : rawWaterDemandTh <= 28 ? 1.0 : rawWaterDemandTh <= 50 ? 1.4 : 2.0;
+  const stage1Model =
+    stage1DiameterM === 0.7
+      ? 'ФИПа I-0,7-0,6'
+      : stage1DiameterM === 1.0
+      ? 'ФИПа I-1,0-0,6'
+      : stage1DiameterM === 1.4
+      ? 'ФИПа I-1,4-0,6'
+      : 'ФИПа I-2,0-0,6';
+  const stage1AreaEachM2 = (Math.PI * stage1DiameterM * stage1DiameterM) / 4;
+  const stage1FiltrationVelocityMh = rawWaterDemandTh / (stage1FiltersOperating * stage1AreaEachM2);
+  const stage1CationVolumeEachM3 = stage1AreaEachM2 * 2.0;
+  const stage1CycleHours = Math.max(
+    6,
+    (stage1CationVolumeEachM3 * 600) / Math.max(1, (rawWaterDemandTh / stage1FiltersOperating) * rawWaterHardnessMgEqL)
+  );
+  const stage1RegenPerDay = (24 / stage1CycleHours) * stage1FiltersOperating;
+  const stage1SaltPerRegenKg = stage1CationVolumeEachM3 * 85;
+  const stage1SaltDailyKg = stage1SaltPerRegenKg * stage1RegenPerDay;
+  const saltTankVolumeM3 = Number(Math.max(1.5, (stage1SaltPerRegenKg * 4) / 310).toFixed(2));
+  const stage2Model =
+    stage1DiameterM <= 1.0 ? 'ФИПа II-0,7-0,6' : stage1DiameterM <= 1.4 ? 'ФИПа II-1,0-0,6' : 'ФИПа II-1,4-0,6';
+  const stage2Dia = stage1DiameterM <= 1.0 ? 0.7 : stage1DiameterM <= 1.4 ? 1.0 : 1.4;
+  const stage2FiltrationVelocityMh = rawWaterDemandTh / ((Math.PI * stage2Dia * stage2Dia) / 4);
+
+  const wpu: TguWpuResult = {
+    netMakeUpWaterTh,
+    rawWaterDemandTh,
+    rawWaterHardnessMgEqL,
+    stage1FiltersOperating,
+    stage1FiltersTotal,
+    stage1Model,
+    stage1DiameterM,
+    stage1AreaEachM2,
+    stage1FiltrationVelocityMh,
+    stage1CationVolumeEachM3,
+    stage1CycleHours,
+    stage1RegenPerDay,
+    stage1SaltPerRegenKg,
+    stage1SaltDailyKg,
+    stage2FiltersCount: 2,
+    stage2Model,
+    stage2FiltrationVelocityMh,
+    saltTankVolumeM3,
+  };
+
+  // --- Раздел 10: Технико-экономические показатели котельной (ТЭП) ---
+  const annualHoursFull = 4200;
+  const annualHeatGeneratedGJ = totalThermalCapacityMW * 3.6 * annualHoursFull;
+  const annualHeatDeliveredGJ = annualHeatGeneratedGJ * 0.94;
+  const totalBoilerHouseFuelPerHour = B_unitPerHour * operatingBoilersCount;
+  const annualFuelFlow = isGas
+    ? (totalBoilerHouseFuelPerHour * annualHoursFull) / 1000 // тыс. м³/год
+    : totalBoilerHouseFuelPerHour * annualHoursFull; // т/год
+  const coalEquivFactor = fuel.Qnp / 29308;
+  const annualRefFuelTons = isGas
+    ? annualFuelFlow * coalEquivFactor // тыс.м³ * Qnp/29308 = т у.т.
+    : annualFuelFlow * coalEquivFactor;
+  const specificRefFuelKgPerGJ = (annualRefFuelTons * 1000) / Math.max(1, annualHeatDeliveredGJ);
+  const specificRefFuelKgPerGcal = specificRefFuelKgPerGJ * 4.1868;
+
+  const capitalInvestmentThousandRub = totalThermalCapacityMW * 48 + 380;
+  const annualAmortizationThousandRub = capitalInvestmentThousandRub * 0.065;
+  const annualMaintenanceThousandRub = annualAmortizationThousandRub * 0.25;
+  const annualPayrollThousandRub = 14 * 8.4; // 14 чел. персонала
+  const annualFuelCostThousandRub = annualRefFuelTons * 0.145; // тыс. у.е. / руб. масштабированная база
+  const installedElecPowerKw =
+    (smokeMotorPowerKw + fanMotorPowerKw + feedPumpMotorKw) * operatingBoilersCount + 25;
+  const annualElectricityCostThousandRub = installedElecPowerKw * annualHoursFull * 0.72 * 0.0001;
+  const annualWaterCostThousandRub = rawWaterDemandTh * annualHoursFull * 0.0009;
+  const annualOtherCostThousandRub =
+    (annualAmortizationThousandRub + annualMaintenanceThousandRub + annualPayrollThousandRub) * 0.12;
+  const totalAnnualCostThousandRub =
+    annualAmortizationThousandRub +
+    annualMaintenanceThousandRub +
+    annualPayrollThousandRub +
+    annualFuelCostThousandRub +
+    annualElectricityCostThousandRub +
+    annualWaterCostThousandRub +
+    annualOtherCostThousandRub;
+  const heatCostPerGJ = (totalAnnualCostThousandRub * 1000) / Math.max(1, annualHeatDeliveredGJ);
+  const heatCostPerGcal = heatCostPerGJ * 4.1868;
+
+  const tep: TguTepResult = {
+    annualHoursFull,
+    annualHeatGeneratedGJ,
+    annualHeatDeliveredGJ,
+    annualFuelFlow,
+    annualRefFuelTons,
+    specificRefFuelKgPerGJ,
+    specificRefFuelKgPerGcal,
+    capitalInvestmentThousandRub,
+    annualAmortizationThousandRub,
+    annualMaintenanceThousandRub,
+    annualPayrollThousandRub,
+    annualFuelCostThousandRub,
+    annualElectricityCostThousandRub,
+    annualWaterCostThousandRub,
+    annualOtherCostThousandRub,
+    totalAnnualCostThousandRub,
+    heatCostPerGJ,
+    heatCostPerGcal,
+  };
+
   const furnaceDiscrepancy = Math.abs(furnIter.calcTempC - furnaceExitTempC);
 
-  // Формирование полного списка формул с подставленными числами
+  // --- Полный структурированный список формул по Разделам 2–10 ---
+  const hColdGas0 = getFlueGasEnthalpyHg0(fuel, input.exitGasTempC);
+  const hColdAirExit0 = getAirEnthalpyHv0(fuel, input.exitGasTempC);
+  const hAshExit0 = getAshEnthalpyHzl(fuel, input.exitGasTempC, furnacePreset.ashCarryoverRatio);
+
   const formulas: FormulaStep[] = [
+    // Раздел 2
     {
-      section: '1. Объёмы сгорания и энтальпии',
-      number: '(1.1)',
+      sectionNumber: 2,
+      section: '2. Объёмы и энтальпии продуктов сгорания',
+      number: '(2.1)',
       title: 'Теоретический объём сухого воздуха V⁰',
       symbolic: isGas
         ? '0,0476·[2·CH₄ + 3,5·C₂H₆ + 5·C₃H₈ + 6,5·C₄H₁₀ + 8·C₅H₁₂]'
         : '0,0889·(Cᵖ + 0,375·Sᵖ) + 0,265·Hᵖ − 0,0333·Oᵖ',
-      substituted: `Табл. ${isGas ? '2' : '1'} (шифр ${fuel.code} «${fuel.name}»): контр. ${checkV0.toFixed(2)}`,
+      substituted: `Табл. ${isGas ? '2' : '1'} (шифр ${fuel.code} «${fuel.name}»), расчёт по составу = ${checkV0.toFixed(2)}`,
       result: fuel.V0.toFixed(2),
       unit: `м³/${fuelUnitDenom}`,
     },
     {
-      section: '1. Объёмы сгорания и энтальпии',
-      number: '(1.5)',
+      sectionNumber: 2,
+      section: '2. Объёмы и энтальпии продуктов сгорания',
+      number: '(2.2)',
       title: 'Действительный объём дымовых газов за топкой V_г',
       symbolic: 'V_г⁰ + 1,0161·(α_т − 1)·V⁰',
       substituted: `${fuel.Vg0.toFixed(2)} + 1,0161·(${alphaFurnace.toFixed(2)} − 1)·${fuel.V0.toFixed(2)}`,
@@ -930,17 +1388,41 @@ export function calculateTguCoursework(rawInput: TguCourseworkInput): TguCoursew
       unit: `м³/${fuelUnitDenom}`,
     },
     {
-      section: '1. Объёмы сгорания и энтальпии',
-      number: '(1.11)',
+      sectionNumber: 2,
+      section: '2. Объёмы и энтальпии продуктов сгорания',
+      number: '(2.3)',
+      title: 'Масса дымовых газов за топкой G_г',
+      symbolic: isGas ? 'ρ_т + 1,306·α_т·V⁰' : '(1 − Aᵖ/100) + 1,306·α_т·V⁰',
+      substituted: `${isGas ? '0,745' : (1 - (fuel.solidLiquid?.Ap ?? 0) / 100).toFixed(3)} + 1,306·${alphaFurnace.toFixed(2)}·${fuel.V0.toFixed(2)}`,
+      result: furnacePass.Gg.toFixed(2),
+      unit: `кг/${fuelUnitDenom}`,
+    },
+    {
+      sectionNumber: 2,
+      section: '2. Объёмы и энтальпии продуктов сгорания',
+      number: '(2.4)',
       title: 'Энтальпия уходящих газов H_ух',
       symbolic: 'H_г⁰(ϑ_ух) + (α_ух − 1)·H_в⁰(ϑ_ух) + H_зл',
-      substituted: `${Math.round(getFlueGasEnthalpyHg0(fuel, input.exitGasTempC))} + (${alphaUx.toFixed(2)} − 1)·${Math.round(getAirEnthalpyHv0(fuel, input.exitGasTempC))} + ${Math.round(getAshEnthalpyHzl(fuel, input.exitGasTempC, furnacePreset.ashCarryoverRatio))}`,
+      substituted: `${Math.round(hColdGas0)} + (${alphaUx.toFixed(2)} − 1)·${Math.round(hColdAirExit0)} + ${Math.round(hAshExit0)}`,
       result: Math.round(Hux).toLocaleString('ru-RU'),
       unit: `кДж/${fuelUnitDenom}`,
     },
+
+    // Раздел 3
     {
-      section: '2. Тепловой баланс и расход топлива',
-      number: '(2.2)',
+      sectionNumber: 3,
+      section: '3. Тепловой баланс котлоагрегата',
+      number: '(3.1)',
+      title: 'Энтальпия холодного воздуха H_х.в.',
+      symbolic: 'α_ух · H_в⁰(t_х.в.)',
+      substituted: `H_в⁰(${input.coldAirTempC} °C) = ${Math.round(Hxv)}; α_ух = ${alphaUx.toFixed(2)}`,
+      result: Math.round(alphaUx * Hxv).toLocaleString('ru-RU'),
+      unit: `кДж/${fuelUnitDenom}`,
+    },
+    {
+      sectionNumber: 3,
+      section: '3. Тепловой баланс котлоагрегата',
+      number: '(3.2)',
       title: 'Потери теплоты с уходящими газами q₂',
       symbolic: '[(H_ух − α_ух·H_х.в.) / Q_р^р]·(100 − q₄)',
       substituted: `[(${Math.round(Hux)} − ${alphaUx.toFixed(2)}·${Math.round(Hxv)}) / ${Qrp}]·(100 − ${q4.toFixed(1)})`,
@@ -948,8 +1430,9 @@ export function calculateTguCoursework(rawInput: TguCourseworkInput): TguCoursew
       unit: '%',
     },
     {
-      section: '2. Тепловой баланс и расход топлива',
-      number: '(2.4)',
+      sectionNumber: 3,
+      section: '3. Тепловой баланс котлоагрегата',
+      number: '(3.3)',
       title: 'КПД котлоагрегата брутто η_к.а.^бр',
       symbolic: '100 − (q₂ + q₃ + q₄ + q₅ + q₆)',
       substituted: `100 − (${q2.toFixed(2)} + ${q3.toFixed(2)} + ${q4.toFixed(2)} + ${q5.toFixed(2)} + ${q6.toFixed(2)})`,
@@ -957,8 +1440,9 @@ export function calculateTguCoursework(rawInput: TguCourseworkInput): TguCoursew
       unit: '%',
     },
     {
-      section: '2. Тепловой баланс и расход топлива',
-      number: '(2.5)',
+      sectionNumber: 3,
+      section: '3. Тепловой баланс котлоагрегата',
+      number: '(3.4)',
       title: 'Коэффициент сохранения теплоты φ',
       symbolic: '1 − q₅ / (η_к.а.^бр + q₅)',
       substituted: `1 − ${q5.toFixed(2)} / (${etaGross.toFixed(2)} + ${q5.toFixed(2)})`,
@@ -966,9 +1450,10 @@ export function calculateTguCoursework(rawInput: TguCourseworkInput): TguCoursew
       unit: '—',
     },
     {
-      section: '2. Тепловой баланс и расход топлива',
-      number: '(2.6)',
-      title: 'Полезно использованная теплота в котле Q_к.а.',
+      sectionNumber: 3,
+      section: '3. Тепловой баланс котлоагрегата',
+      number: '(3.5)',
+      title: 'Полезно использованная теплота Q_к.а.',
       symbolic:
         boiler.type === 'steam'
           ? 'D·(h_п − h_п.в.) + D_пр·(h_к.в. − h_п.в.)'
@@ -981,17 +1466,21 @@ export function calculateTguCoursework(rawInput: TguCourseworkInput): TguCoursew
       unit: 'кВт',
     },
     {
-      section: '2. Тепловой баланс и расход топлива',
-      number: '(2.8)',
-      title: 'Полный расход топлива B',
-      symbolic: 'Q_к.а. / (Q_р^р · η_к.а.^бр / 100)',
+      sectionNumber: 3,
+      section: '3. Тепловой баланс котлоагрегата',
+      number: '(3.6)',
+      title: 'Полный и расчётный расходы топлива B / B_p',
+      symbolic: 'B = Q_к.а. / (Q_р^р · η_к.а.^бр); B_p = B·(1 − q₄/100)',
       substituted: `${Qka_kW.toFixed(1)} / (${Qrp} · ${(etaGross / 100).toFixed(4)})`,
       result: `${B_unitPerSec.toFixed(4)} (${B_unitPerHour.toFixed(isGas ? 1 : 3)} ${fuelRateHourUnit})`,
       unit: fuelRateUnit,
     },
+
+    // Раздел 4
     {
-      section: '3. Поверочный расчёт топки',
-      number: '(3.1)',
+      sectionNumber: 4,
+      section: '4. Поверочный расчёт топки',
+      number: '(4.1)',
       title: 'Полезное тепловыделение в топке Q_т',
       symbolic: 'Q_р^р·(100 − q₃ − q₄ − q₆)/(100 − q₄) + Q_в',
       substituted: `${Qrp}·${((100 - q3 - q4 - q6) / (100 - q4)).toFixed(4)} + ${Math.round(Qair)}`,
@@ -999,8 +1488,19 @@ export function calculateTguCoursework(rawInput: TguCourseworkInput): TguCoursew
       unit: `кДж/${fuelUnitDenom}`,
     },
     {
-      section: '3. Поверочный расчёт топки',
-      number: '(3.5)',
+      sectionNumber: 4,
+      section: '4. Поверочный расчёт топки',
+      number: '(4.2)',
+      title: 'Критерий Больцмана Bo и степень черноты топки a_т',
+      symbolic: 'Bo = φ·B_p·Vc_ср / (σ₀·F_ст·Ψ_ср·T_а³); a_т = a_ф / [a_ф + (1 − a_ф)·Ψ_ср]',
+      substituted: `Bo = ${furnIter.boltzmannBo.toFixed(4)}; a_ф = ${furnIter.flameEmissivity.toFixed(3)}; Ψ_ср = ${psiMean.toFixed(2)}`,
+      result: `a_т = ${furnIter.furnaceEmissivity.toFixed(3)}`,
+      unit: '—',
+    },
+    {
+      sectionNumber: 4,
+      section: '4. Поверочный расчёт топки',
+      number: '(4.3)',
       title: 'Температура газов на выходе из топки ϑ_т″',
       symbolic: 'T_а / [M·(a_т / Bo)^0,6 + 1] − 273,15',
       substituted: `${adiabaticTempK.toFixed(0)} / [${paramM.toFixed(2)}·(${furnIter.furnaceEmissivity.toFixed(3)} / ${furnIter.boltzmannBo.toFixed(3)})^0,6 + 1] − 273,15`,
@@ -1008,40 +1508,150 @@ export function calculateTguCoursework(rawInput: TguCourseworkInput): TguCoursew
       unit: '°C',
     },
     {
-      section: '3. Поверочный расчёт топки',
-      number: '(3.18)',
-      title: 'Лучистое тепловосприятие в топке Q_л',
-      symbolic: 'φ · (Q_т − H_т″)',
-      substituted: `${phi.toFixed(4)} · (${Math.round(QT)} − ${Math.round(furnIter.hExit)})`,
+      sectionNumber: 4,
+      section: '4. Поверочный расчёт топки',
+      number: '(4.4)',
+      title: 'Лучистое тепловосприятие в топке Q_л и теплонапряжения q_V / q_л',
+      symbolic: 'Q_л = φ·(Q_т − H_т″); q_V = B_p·Q_р^р / V_т',
+      substituted: `${phi.toFixed(4)}·(${Math.round(QT)} − ${Math.round(furnIter.hExit)}); q_V = ${furnaceVolumeHeatLoadKWm3.toFixed(1)} кВт/м³`,
       result: Math.round(radiantHeatQl).toLocaleString('ru-RU'),
       unit: `кДж/${fuelUnitDenom}`,
     },
+
+    // Раздел 5
+    ...(superheaterResult
+      ? [
+          {
+            sectionNumber: 5 as const,
+            section: '5. Конвективные поверхности нагрева',
+            number: '(5.0)',
+            title: `Пароперегреватель (H_пе = ${superheaterResult.surfaceAreaM2} м²)`,
+            symbolic: 'Q_б = φ·(H′ − H″ + Δα·H_х.в.⁰) ≈ Q_т = k·H_пе·Δt / B_p',
+            substituted: `ϑ: ${superheaterResult.gasTempInC.toFixed(0)}→${superheaterResult.gasTempOutC.toFixed(0)} °C; k=${superheaterResult.overallHeatCoeffK.toFixed(1)} Вт/(м²·К); Δt=${superheaterResult.logMeanDeltaTC.toFixed(1)} °C`,
+            result: `${Math.round(superheaterResult.heatBalanceQbKj)} (невязка ${superheaterResult.discrepancyPercent.toFixed(2)}%)`,
+            unit: `кДж/${fuelUnitDenom}`,
+          },
+        ]
+      : []),
     {
-      section: '4. Конвективные поверхности',
-      number: '(4.1)',
-      title: 'Тепловосприятие I пучка (H₁ = ' + boiler.convectiveBundle1M2 + ' м²)',
+      sectionNumber: 5,
+      section: '5. Конвективные поверхности нагрева',
+      number: '(5.1)',
+      title: `I конвективный пучок (H₁ = ${boiler.convectiveBundle1M2} м²)`,
       symbolic: 'φ·(H′₁ − H″₁ + Δα₁·H_х.в.⁰) = k₁·H₁·Δt₁ / B_p',
-      substituted: `${bundle1Result.gasTempInC.toFixed(0)} → ${bundle1Result.gasTempOutC.toFixed(0)} °C; k₁=${bundle1Result.overallHeatCoeffK.toFixed(1)} Вт/(м²·К); Δt=${bundle1Result.logMeanDeltaTC.toFixed(0)} °C`,
-      result: `${Math.round(bundle1Result.heatBalanceQbKj)} (невязка ${bundle1Result.discrepancyPercent.toFixed(2)}%)`,
+      substituted: `ϑ: ${bundle1Result.gasTempInC.toFixed(0)} → ${bundle1Result.gasTempOutC.toFixed(0)} °C; w₁=${bundle1Result.gasVelocityMs.toFixed(2)} м/с; α_к+α_л → k₁=${bundle1Result.overallHeatCoeffK.toFixed(1)} Вт/(м²·К); Δt₁=${bundle1Result.logMeanDeltaTC.toFixed(1)} °C`,
+      result: `${Math.round(bundle1Result.heatBalanceQbKj)} (Q_т=${Math.round(bundle1Result.heatTransferQtKj)}, Δ=${bundle1Result.discrepancyPercent.toFixed(2)}%)`,
       unit: `кДж/${fuelUnitDenom}`,
     },
     {
-      section: '4. Конвективные поверхности',
-      number: '(4.2)',
-      title: 'Тепловосприятие II пучка (H₂ = ' + boiler.convectiveBundle2M2 + ' м²)',
+      sectionNumber: 5,
+      section: '5. Конвективные поверхности нагрева',
+      number: '(5.2)',
+      title: `II конвективный пучок (H₂ = ${boiler.convectiveBundle2M2} м²)`,
       symbolic: 'φ·(H′₂ − H″₂ + Δα₂·H_х.в.⁰) = k₂·H₂·Δt₂ / B_p',
-      substituted: `${bundle2Result.gasTempInC.toFixed(0)} → ${bundle2Result.gasTempOutC.toFixed(0)} °C; k₂=${bundle2Result.overallHeatCoeffK.toFixed(1)} Вт/(м²·К); Δt=${bundle2Result.logMeanDeltaTC.toFixed(0)} °C`,
-      result: `${Math.round(bundle2Result.heatBalanceQbKj)} (невязка ${bundle2Result.discrepancyPercent.toFixed(2)}%)`,
+      substituted: `ϑ: ${bundle2Result.gasTempInC.toFixed(0)} → ${bundle2Result.gasTempOutC.toFixed(0)} °C; w₂=${bundle2Result.gasVelocityMs.toFixed(2)} м/с; k₂=${bundle2Result.overallHeatCoeffK.toFixed(1)} Вт/(м²·К); Δt₂=${bundle2Result.logMeanDeltaTC.toFixed(1)} °C`,
+      result: `${Math.round(bundle2Result.heatBalanceQbKj)} (Q_т=${Math.round(bundle2Result.heatTransferQtKj)}, Δ=${bundle2Result.discrepancyPercent.toFixed(2)}%)`,
       unit: `кДж/${fuelUnitDenom}`,
     },
+
+    // Раздел 6
     {
+      sectionNumber: 6,
       section: '6. Водяной экономайзер ВТИ',
-      number: '(6.1–6.6)',
-      title: `Расчётная и принятая поверхность экономайзера (L=${economizerPipe.lengthMm} мм)`,
+      number: '(6.1)',
+      title: 'Тепловосприятие водяного экономайзера Q_э и температура воды t_в″',
+      symbolic: 'Q_э = φ·(H′_э − H″_э + Δα_э·H_х.в.⁰); t_в″ = h_в″ / 4,22',
+      substituted: `${phi.toFixed(4)}·(${Math.round(hEconGasIn)} − ${Math.round(hEconGasOut)} + ${Math.round(TABLE_4_AIR_LEAKS.economizerCastCased * Hxv)}); Q_э = ${QeconKW.toFixed(1)} кВт`,
+      result: `${Math.round(QeconKjPerFuel)} кДж/${fuelUnitDenom} (t_в″=${econWaterTempOutC.toFixed(1)} °C)`,
+      unit: '°C',
+    },
+    {
+      sectionNumber: 6,
+      section: '6. Водяной экономайзер ВТИ',
+      number: '(6.2)',
+      title: `Расчётная и принятая поверхность ВЭ (L=${economizerPipe.lengthMm} мм)`,
       symbolic: 'H_э = Q_э / (k_э · Δt_э); z₂ = ⌈H_э / (n₁·f_э)⌉',
       substituted: `${QeconKW.toFixed(1)} кВт / (${heatCoeffKE.toFixed(1)} Вт/(м²·К) · ${econLogMeanDeltaT.toFixed(1)} °C); n₁=${n1}, z₂=${rowCountZ2}`,
       result: `H_расч=${requiredSurfaceM2.toFixed(1)} м² → H_прин=${installedSurfaceM2.toFixed(1)} м² (${totalPipesCount} труб)`,
       unit: 'м²',
+    },
+
+    // Раздел 7
+    {
+      sectionNumber: 7,
+      section: '7. Аэродинамика и подбор тягодутьевых машин',
+      number: '(7.1)',
+      title: 'Суммарное сопротивление газового тракта H_п^гт',
+      symbolic: 'Δh_т + Δh_кп + Δh_вэ + Δh_сг + Δh_кк + Δh_дт − Δh_сам',
+      substituted: `${furnaceDraftPa} + ${Math.round(boilerGasResistancePa)} + ${Math.round(economizerResistancePa)} + ${Math.round(steelFlueResistancePa)} + ${Math.round(brickFlueResistancePa)} + ${Math.round(chimneyResistancePa)} − ${Math.round(selfDraftPa)}`,
+      result: Math.round(totalGasTractHeadPa).toLocaleString('ru-RU'),
+      unit: 'Па',
+    },
+    {
+      sectionNumber: 7,
+      section: '7. Аэродинамика и подбор тягодутьевых машин',
+      number: '(7.2)',
+      title: `Выбор дымососа: ${selectedSmokeModel}`,
+      symbolic: 'V_д.р = 1,1·B_p·V_г·(273 + ϑ_ух)/273; H_д.р = 1,18·H_п^гт·(473/(273+ϑ_ух))',
+      substituted: `V_д.р=${Math.round(smokeCalcFlowM3h)} м³/ч; H_д.р=${Math.round(smokeCalcHeadPa)} Па; N_э.д=${smokeCalcPowerKw.toFixed(1)} кВт`,
+      result: `${selectedSmokeModel}, N_дв=${smokeMotorPowerKw} кВт`,
+      unit: 'кВт',
+    },
+    {
+      sectionNumber: 7,
+      section: '7. Аэродинамика и подбор тягодутьевых машин',
+      number: '(7.3)',
+      title: `Выбор дутьевого вентилятора: ${selectedFanModel}`,
+      symbolic: 'V_в.р = 1,1·B·α_т·V⁰·(273 + t_х.в.)/273; H_в.р = 1,2·(Δh_возд + Δh_гор)',
+      substituted: `V_в.р=${Math.round(fanCalcFlowM3h)} м³/ч; H_в.р=${Math.round(fanCalcHeadPa)} Па; N_э.в=${fanCalcPowerKw.toFixed(1)} кВт`,
+      result: `${selectedFanModel}, N_дв=${fanMotorPowerKw} кВт`,
+      unit: 'кВт',
+    },
+
+    // Раздел 8
+    {
+      sectionNumber: 8,
+      section: '8. Принципиальная тепловая схема котельной',
+      number: '(8.1)',
+      title: `Суммарная производительность ${operatingBoilersCount} работающих котлов и сетевой воды`,
+      symbolic: 'Q_кот = n · Q_к.а.; G_псв = Q_отп / (c_в·Δt_сет)',
+      substituted: `${operatingBoilersCount} × ${(Qka_kW / 1000).toFixed(2)} МВт; G_псв=${heatingNetworkFlowTh.toFixed(1)} т/ч; пар=${steamProductionFlowTh.toFixed(1)} т/ч`,
+      result: `${totalThermalCapacityMW.toFixed(2)} МВт (${totalThermalCapacityGcalH.toFixed(2)} Гкал/ч)`,
+      unit: 'МВт',
+    },
+    {
+      sectionNumber: 8,
+      section: '8. Принципиальная тепловая схема котельной',
+      number: '(8.2)',
+      title: `Деаэратор (${selectedDeaeratorModel}) и питательный насос (${selectedFeedPumpModel})`,
+      symbolic: 'G_п.в. = n·(D + D_пр); Q_н = 1,15·G_п.в.',
+      substituted: `G_п.в.=${totalFeedWaterTh.toFixed(1)} т/ч; D_д=${deaeratorHeatingSteamTh.toFixed(2)} т/ч; H_н=${feedPumpHeadM} м вод.ст.`,
+      result: `${selectedDeaeratorModel} / ${selectedFeedPumpModel} (${feedPumpMotorKw} кВт)`,
+      unit: 'т/ч',
+    },
+
+    // Раздел 9
+    {
+      sectionNumber: 9,
+      section: '9. Водоподготовительная установка (ВПУ)',
+      number: '(9.1)',
+      title: `I ступень Na-катионирования (${stage1FiltersOperating}+1 шт. ${stage1Model})`,
+      symbolic: 'Q_ВПУ = 1,08·G_хим.оч; f_I = π·d²/4; T_I = V_кат·E_Na / (q_ф·Ж_исх)',
+      substituted: `Q_ВПУ=${rawWaterDemandTh.toFixed(2)} т/ч; w_ф=${stage1FiltrationVelocityMh.toFixed(1)} м/ч; T_I=${stage1CycleHours.toFixed(1)} ч (${stage1RegenPerDay.toFixed(1)} рег/сут)`,
+      result: `Соль: ${stage1SaltDailyKg.toFixed(0)} кг/сут (бак ${saltTankVolumeM3} м³)`,
+      unit: 'кг/сут',
+    },
+
+    // Раздел 10
+    {
+      sectionNumber: 10,
+      section: '10. Технико-экономические показатели (ТЭП)',
+      number: '(10.1)',
+      title: 'Удельный расход условного топлива и себестоимость тепла',
+      symbolic: 'b_отп^у = 1000·B_у.т. / Q_год^отп; S_год = ΣC_год / Q_год^отп',
+      substituted: `B_у.т.=${annualRefFuelTons.toFixed(0)} т у.т./год; Q_отп=${annualHeatDeliveredGJ.toFixed(0)} ГДж/год; ΣC=${totalAnnualCostThousandRub.toFixed(1)} тыс.`,
+      result: `b=${specificRefFuelKgPerGJ.toFixed(2)} кг у.т./ГДж (${specificRefFuelKgPerGcal.toFixed(1)} кг у.т./Гкал)`,
+      unit: 'кг у.т./ГДж',
     },
   ];
 
@@ -1090,6 +1700,7 @@ export function calculateTguCoursework(rawInput: TguCourseworkInput): TguCoursew
       checkVRO2,
       gasPassTable3,
       enthalpyTable6,
+      hThetaSeries,
     },
     heatBalance: {
       Qrp,
@@ -1110,6 +1721,7 @@ export function calculateTguCoursework(rawInput: TguCourseworkInput): TguCoursew
       D_kgs,
       D_blowdown_kgs,
       Qka_kW,
+      Qka_GcalH,
       B_unitPerSec,
       B_unitPerHour,
       Bp_unitPerSec,
@@ -1117,6 +1729,8 @@ export function calculateTguCoursework(rawInput: TguCourseworkInput): TguCoursew
     },
     furnace: {
       alphaT: alphaFurnace,
+      deltaAlphaFurnace,
+      HhotAir,
       QT,
       Qair,
       adiabaticTempC,
@@ -1129,8 +1743,11 @@ export function calculateTguCoursework(rawInput: TguCourseworkInput): TguCoursew
       effectiveLayerM: sLayer,
       boltzmannBo: furnIter.boltzmannBo,
       kGas: furnIter.kGas,
+      kSoot: furnIter.kSoot,
+      kTotal: furnIter.kTotal,
       flameEmissivity: furnIter.flameEmissivity,
       furnaceEmissivity: furnIter.furnaceEmissivity,
+      hExitKj: furnIter.hExit,
       radiantHeatQl,
       furnaceThermalTensionAreaKWm2,
       furnaceVolumeHeatLoadKWm3,
@@ -1153,11 +1770,16 @@ export function calculateTguCoursework(rawInput: TguCourseworkInput): TguCoursew
       isNonBoilingSafe,
       waterEnthalpyInKjKg,
       waterEnthalpyOutKjKg,
+      hGasInKj: hEconGasIn,
+      hGasOutKj: hEconGasOut,
       QeconomizerKjPerFuel: QeconKjPerFuel,
       QeconomizerKW: QeconKW,
       pipesPerRowN1: n1,
+      waterParallelBranches,
       waterVelocityMs,
       gasVelocityMs: econGasVelocityMs,
+      gasLiveSectionM2,
+      gasVolFlowM3s: gasVolFlowEcon,
       logMeanDeltaTC: econLogMeanDeltaT,
       heatCoeffKE,
       requiredSurfaceM2,
@@ -1166,6 +1788,7 @@ export function calculateTguCoursework(rawInput: TguCourseworkInput): TguCoursew
       installedSurfaceM2,
       totalMassKg,
       waterMassFlowKgs,
+      econQtKj,
       discrepancyPercent: econDiscrepancyPercent,
       converged: econDiscrepancyPercent <= 25.0,
     },
@@ -1177,8 +1800,16 @@ export function calculateTguCoursework(rawInput: TguCourseworkInput): TguCoursew
       blowdownWaterKgs: D_blowdown_kgs,
       rawWaterDemandKgs: D_blowdown_kgs + D_kgs * 0.15,
     },
+    aerodynamics,
+    heatScheme,
+    wpu,
+    tep,
     formulas,
     overallConverged,
     summaryNotes,
   };
+}
+
+function heatBalance_QkaMW(Qka_kW: number): number {
+  return Qka_kW / 1000;
 }

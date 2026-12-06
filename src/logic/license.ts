@@ -126,6 +126,15 @@ export function inferSubjectFromKeyCode(rawKey?: string | null): LicenseSubject 
   return null;
 }
 
+export function inferSubjectFromPairId(pairId?: string | null): LicenseSubject | null {
+  if (!pairId) return null;
+  const norm = pairId.trim().toLowerCase();
+  if (norm.startsWith('tgu_pair_') || norm.startsWith('tgu-')) return 'tgu';
+  if (norm.startsWith('eco_pair_') || norm.startsWith('eco-')) return 'ecology';
+  if (norm.startsWith('tf_pair_') || norm.startsWith('tf-')) return 'teplofiz';
+  return null;
+}
+
 export function formatWrongSubjectMessage(
   keySubject: LicenseSubject,
   expectedSubject: LicenseSubject = CURRENT_APP_SUBJECT
@@ -464,7 +473,7 @@ export function generateLicenseKey(
   return `${subjPrefix}-${scopePrefix}-${randomGroup(4)}-${randomGroup(4)}-${randomGroup(4)}`;
 }
 
-export function generatePairId(): string {
+export function generatePairId(subject: LicenseSubject = CURRENT_APP_SUBJECT): string {
   const bytes = new Uint8Array(6);
   if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
     crypto.getRandomValues(bytes);
@@ -474,7 +483,8 @@ export function generatePairId(): string {
   const hex = Array.from(bytes)
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('');
-  return `pair_${Date.now().toString(36)}_${hex}`;
+  const subjTag = subject === 'tgu' ? 'tgu' : subject === 'ecology' ? 'eco' : 'tf';
+  return `${subjTag}_pair_${Date.now().toString(36)}_${hex}`;
 }
 
 /**
@@ -627,7 +637,7 @@ export function getAllLocalManagedLicenses(): ManagedLicenseRecord[] {
     const snap = snapshotsMap[rec.keyHash];
     const subject: LicenseSubject = isValidLicenseSubject(rec.subject)
       ? rec.subject
-      : inferSubjectFromKeyCode(rec.keyCode) ?? 'teplofiz';
+      : inferSubjectFromKeyCode(rec.keyCode) ?? inferSubjectFromPairId(rec.pairId) ?? 'teplofiz';
     const subjMasterSet = new Set(masterMap[subject]);
     merged.set(rec.keyHash, {
       ...rec,
@@ -663,7 +673,7 @@ export async function createLocalLicensePair(
   const validSubject: LicenseSubject = isValidLicenseSubject(subject)
     ? subject
     : CURRENT_APP_SUBJECT;
-  const pairId = generatePairId();
+  const pairId = generatePairId(validSubject);
   const now = new Date().toISOString();
 
   const cipherCode = generateLicenseKey('cipher', validSubject);
@@ -730,7 +740,7 @@ export function upsertLocalAdminLicense(record: ManagedLicenseRecord): void {
   const now = new Date().toISOString();
   const subject: LicenseSubject = isValidLicenseSubject(record.subject)
     ? record.subject
-    : inferSubjectFromKeyCode(record.keyCode) ?? CURRENT_APP_SUBJECT;
+    : inferSubjectFromKeyCode(record.keyCode) ?? inferSubjectFromPairId(record.pairId) ?? CURRENT_APP_SUBJECT;
   const nextIsMaster = Boolean(record.isMaster);
 
   map[record.keyHash] = {
@@ -830,7 +840,7 @@ export function setLocalMasterKeysForSubject(
   for (const keyHash of Object.keys(map)) {
     const recSubj: LicenseSubject = isValidLicenseSubject(map[keyHash].subject)
       ? map[keyHash].subject
-      : inferSubjectFromKeyCode(map[keyHash].keyCode) ?? 'teplofiz';
+      : inferSubjectFromKeyCode(map[keyHash].keyCode) ?? inferSubjectFromPairId(map[keyHash].pairId) ?? 'teplofiz';
     if (recSubj !== subject) continue;
     const shouldBeMaster = nextSet.has(keyHash);
     if (Boolean(map[keyHash].isMaster) !== shouldBeMaster) {
@@ -981,7 +991,7 @@ export function deleteLocalAdminLicense(keyHash: string): void {
     const deletedPairId = existing.pairId;
     const subj: LicenseSubject = isValidLicenseSubject(existing.subject)
       ? existing.subject
-      : inferSubjectFromKeyCode(existing.keyCode) ?? 'teplofiz';
+      : inferSubjectFromKeyCode(existing.keyCode) ?? inferSubjectFromPairId(existing.pairId) ?? 'teplofiz';
     delete map[keyHash];
     writeLocalAdminLicenses(map);
 
@@ -1079,7 +1089,8 @@ function getRecordSubject(
 ): LicenseSubject {
   if (localRec) {
     if (isValidLicenseSubject(localRec.subject)) return localRec.subject;
-    const inferred = inferSubjectFromKeyCode(localRec.keyCode);
+    const inferred =
+      inferSubjectFromKeyCode(localRec.keyCode) ?? inferSubjectFromPairId(localRec.pairId);
     if (inferred) return inferred;
   }
   if (builtIn) return builtIn.subject;
@@ -1231,7 +1242,10 @@ export async function activateLicense(
   const resolvedSubject: LicenseSubject | null = localRec
     ? isValidLicenseSubject(localRec.subject)
       ? localRec.subject
-      : inferSubjectFromKeyCode(localRec.keyCode) ?? inferredPrefixSubject ?? 'teplofiz'
+      : inferSubjectFromKeyCode(localRec.keyCode) ??
+        inferSubjectFromPairId(localRec.pairId) ??
+        inferredPrefixSubject ??
+        'teplofiz'
     : builtInRec
     ? builtInRec.subject
     : inferredPrefixSubject;

@@ -43,7 +43,7 @@ const CONTACT_CHANGE_EVENT = 'teplofiz:creator-contact-changed';
 const FIRESTORE_SETTINGS_COL = 'app_settings';
 const FIRESTORE_CREATOR_DOC_ID = 'creator_contact';
 
-const TELEGRAM_HANDLE_REGEX = /^[A-Za-z0-9_]{3,64}$/;
+const TELEGRAM_HANDLE_REGEX = /^(?=.*[A-Za-z0-9])[A-Za-z0-9_]{3,64}$/;
 
 /**
  * Приводит Telegram-логин или ссылку t.me/... к безопасному виду "@username".

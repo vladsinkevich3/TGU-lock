@@ -26,6 +26,8 @@ import {
   isWordExportLicensed,
   MAX_MASTER_KEYS_PER_SUBJECT,
   inferSubjectFromKeyCode,
+  inferSubjectFromPairId,
+  generatePairId,
   getLocalMasterKeyHashes,
   setLocalMasterKeysForSubject,
   toggleLocalMasterKey,
@@ -253,6 +255,7 @@ test('Настройки контактов автора: валидация Tel
   assert.equal(normalizeTelegramHandle('t.me/test_user'), '@test_user');
   assert.equal(normalizeTelegramHandle('javascript:alert(1)'), null);
   assert.equal(normalizeTelegramHandle('ab'), null);
+  assert.equal(normalizeTelegramHandle('@___'), null);
   assert.equal(normalizeTelegramHandle('bad handle!'), null);
 
   assert.equal(getSafeTelegramUrl('@alt_account'), 'https://t.me/alt_account');
@@ -431,6 +434,12 @@ test('Изоляция лицензий по предметам: ТГУ, Эко�
   assert.equal(inferSubjectFromKeyCode(tfPair.cipher.keyCode), 'teplofiz');
   assert.equal(inferSubjectFromKeyCode(tguPair.cipher.keyCode), 'tgu');
   assert.equal(inferSubjectFromKeyCode(ecoPair.cipher.keyCode), 'ecology');
+  assert.equal(inferSubjectFromPairId(tfPair.cipher.pairId), 'teplofiz');
+  assert.equal(inferSubjectFromPairId(tguPair.cipher.pairId), 'tgu');
+  assert.equal(inferSubjectFromPairId(ecoPair.cipher.pairId), 'ecology');
+  assert.equal(inferSubjectFromPairId(generatePairId('tgu')), 'tgu');
+  assert.equal(inferSubjectFromPairId(generatePairId('teplofiz')), 'teplofiz');
+  assert.equal(inferSubjectFromPairId(generatePairId('ecology')), 'ecology');
 
   assert.equal(tfPair.cipher.subject, 'teplofiz');
   assert.equal(tguPair.cipher.subject, 'tgu');

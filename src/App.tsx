@@ -41,8 +41,10 @@ const VALID_TGU_TABS: ReadonlySet<string> = new Set([
   'volumes',
   'furnace',
   'economizer',
+  'aerodynamics',
+  'scheme',
+  'tep',
   'report',
-  'reference',
 ]);
 
 export default function App() {

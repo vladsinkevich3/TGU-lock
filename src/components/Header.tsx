@@ -28,8 +28,10 @@ export type TguNavTab =
   | 'volumes'
   | 'furnace'
   | 'economizer'
-  | 'report'
-  | 'reference';
+  | 'aerodynamics'
+  | 'scheme'
+  | 'tep'
+  | 'report';
 
 interface HeaderProps {
   calc: TguCourseworkCalculation;
@@ -47,12 +49,14 @@ interface HeaderProps {
 }
 
 const TGU_NAV_ITEMS: Array<{ id: TguNavTab; label: string }> = [
-  { id: 'overview', label: '1. Исходные и баланс' },
-  { id: 'volumes', label: '2. Объёмы и Табл. 6–7' },
+  { id: 'overview', label: '1. Исходные данные' },
+  { id: 'volumes', label: '2. Объёмы и баланс' },
   { id: 'furnace', label: '3. Топка и пучки' },
-  { id: 'economizer', label: '4. Экономайзер ВТИ и ТДМ' },
-  { id: 'report', label: '5. ВПУ, ТЭП и Отчёт' },
-  { id: 'reference', label: '6. Формулы и 47 вариантов' },
+  { id: 'economizer', label: '4. Экономайзер ВТИ' },
+  { id: 'aerodynamics', label: '5. Аэродинамика и ТДМ' },
+  { id: 'scheme', label: '6. Теплосхема и ВПУ' },
+  { id: 'tep', label: '7. ТЭП и формулы' },
+  { id: 'report', label: '8. Отчёт (ГОСТ)' },
 ];
 
 export const Header: React.FC<HeaderProps> = ({
@@ -335,7 +339,7 @@ export const Header: React.FC<HeaderProps> = ({
                   className="w-full flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition cursor-pointer"
                 >
                   <FileText className="w-4 h-4 shrink-0 text-sky-400" />
-                  <span>Открыть отчёт ТЭП / ВПУ</span>
+                  <span>Открыть 8. Отчёт (ГОСТ)</span>
                 </button>
 
                 <button

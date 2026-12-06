@@ -85,7 +85,17 @@ test('Расчёт эталонного Варианта 31 (ДКВР-10-13, г�
   // Водяной экономайзер ВТИ: некипящий запас >= 20°C
   assert.equal(res.economizer.isNonBoilingSafe, true);
   assert.ok(res.economizer.installedSurfaceM2 >= res.economizer.requiredSurfaceM2);
-  assert.ok(res.formulas.length >= 12);
+
+  // Аэродинамика (раздел 7), Теплосхема (8), ВПУ (9), ТЭП (10)
+  assert.ok(res.aerodynamics.totalGasTractHeadPa > 300);
+  assert.ok(res.aerodynamics.smokeMotorPowerKw >= 3);
+  assert.ok(res.aerodynamics.fanMotorPowerKw >= 3);
+  assert.ok(res.heatScheme.totalThermalCapacityMW > 12);
+  assert.ok(res.wpu.rawWaterDemandTh > 1.0);
+  assert.ok(res.tep.specificRefFuelKgPerGJ > 32 && res.tep.specificRefFuelKgPerGJ < 45);
+  assert.ok(res.volumes.hThetaSeries.length >= 10);
+  assert.ok(res.convective.bundle1.qCurvePoints.length >= 4);
+  assert.ok(res.formulas.length >= 18);
 });
 
 test('Расчёт твёрдого топлива (00 Донецкий Д, КЕ-10-14), мазута (28), перегревателя (ДКВР-10-13-250) и КВ-ГМ-10', () => {

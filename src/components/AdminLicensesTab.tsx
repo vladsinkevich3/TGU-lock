@@ -193,6 +193,39 @@ function formatDateShort(iso?: string | null): string {
   });
 }
 
+function formatFirestoreErrorForUi(err: unknown, fallback: string): string {
+  const raw = err instanceof Error ? err.message : String(err ?? '');
+  if (!raw) return fallback;
+  try {
+    const parsed = JSON.parse(raw) as {
+      error?: string;
+      operationType?: string;
+      path?: string | null;
+      authInfo?: { email?: string | null; emailVerified?: boolean | null };
+    };
+    if (parsed && typeof parsed.error === 'string') {
+      const lower = parsed.error.toLowerCase();
+      if (lower.includes('permission') || lower.includes('insufficient')) {
+        const emailNote = parsed.authInfo?.email
+          ? ` (аккаунт: ${parsed.authInfo.email})`
+          : '';
+        return `Недостаточно прав Firestore при операции «${parsed.operationType || 'write'}»${emailNote}. Проверьте, что вход выполнен под ${ADMIN_EMAIL} и правила базы разрешают это действие.`;
+      }
+      if (lower.includes('offline') || lower.includes('unavailable')) {
+        return 'Нет соединения с базой Firebase Firestore. Проверьте интернет и повторите.';
+      }
+      return `${fallback}: ${parsed.error}`;
+    }
+  } catch {
+    // not JSON
+  }
+  const lowerRaw = raw.toLowerCase();
+  if (lowerRaw.includes('permission') || lowerRaw.includes('insufficient')) {
+    return `Недостаточно прав Firestore. Проверьте вход под аккаунтом администратора ${ADMIN_EMAIL}.`;
+  }
+  return raw;
+}
+
 export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
   onBack,
   onNotify,
@@ -304,9 +337,7 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
       },
       (err) => {
         setIsLoadingCloud(false);
-        setCloudError(
-          `Ошибка чтения Firestore: ${err.message.slice(0, 220)}. Проверьте, что вход выполнен под ${ADMIN_EMAIL}.`
-        );
+        setCloudError(formatFirestoreErrorForUi(err, 'Ошибка чтения Firestore'));
       }
     );
     return unsub;
@@ -383,7 +414,7 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
           : 'Все 10 встроенных ключей уже находятся в Firebase.'
       );
     } catch (err) {
-      setCloudError(err instanceof Error ? err.message : 'Ошибка импорта ключей.');
+      setCloudError(formatFirestoreErrorForUi(err, 'Ошибка импорта ключей в Firebase'));
     } finally {
       setIsSeeding(false);
     }
@@ -432,7 +463,7 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
       setNewOwnerName('');
       setNewOwnerNotes('');
     } catch (err) {
-      setCloudError(err instanceof Error ? err.message : 'Ошибка создания лицензий.');
+      setCloudError(formatFirestoreErrorForUi(err, 'Ошибка создания лицензий'));
     } finally {
       setIsCreating(false);
     }
@@ -471,7 +502,7 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
           : 'Лицензия отключена.'
       );
     } catch (err) {
-      setCloudError(err instanceof Error ? err.message : 'Ошибка смены статуса.');
+      setCloudError(formatFirestoreErrorForUi(err, 'Ошибка смены статуса лицензии'));
     } finally {
       setBusyHash(null);
     }
@@ -508,7 +539,7 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
           : `Фиксация подвала для «${rec.ownerName}» снята.`
       );
     } catch (err) {
-      setCloudError(err instanceof Error ? err.message : 'Ошибка снятия фиксации.');
+      setCloudError(formatFirestoreErrorForUi(err, 'Ошибка снятия фиксации'));
     } finally {
       setBusyHash(null);
     }
@@ -531,7 +562,7 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
       setConfirmDeletePairId(null);
       notify(`Лицензии «${group.ownerName}» удалены.`);
     } catch (err) {
-      setCloudError(err instanceof Error ? err.message : 'Ошибка удаления лицензий.');
+      setCloudError(formatFirestoreErrorForUi(err, 'Ошибка удаления лицензий'));
     } finally {
       setBusyHash(null);
     }
@@ -558,7 +589,7 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
           : `Все мастер-ключи для «${subjLabel}» сняты.`
       );
     } catch (err) {
-      setCloudError(err instanceof Error ? err.message : 'Ошибка обновления мастер-ключей.');
+      setCloudError(formatFirestoreErrorForUi(err, 'Ошибка обновления мастер-ключей'));
     } finally {
       setIsUpdatingMaster(false);
       setBusyHash(null);
@@ -619,7 +650,7 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
           : `Пара «${group.ownerName}» возвращена из архива в основной список.`
       );
     } catch (err) {
-      setCloudError(err instanceof Error ? err.message : 'Ошибка перемещения в архив.');
+      setCloudError(formatFirestoreErrorForUi(err, 'Ошибка перемещения в архив'));
     } finally {
       setBusyHash(null);
     }
@@ -648,7 +679,7 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
       setRenamingPairId(null);
       notify(`Имя владельца обновлено: «${clean}».`);
     } catch (err) {
-      setCloudError(err instanceof Error ? err.message : 'Ошибка переименования.');
+      setCloudError(formatFirestoreErrorForUi(err, 'Ошибка переименования владельца'));
     } finally {
       setBusyHash(null);
     }
@@ -745,7 +776,7 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
       }
       setEditingRecord(null);
     } catch (err) {
-      setCloudError(err instanceof Error ? err.message : 'Ошибка сохранения параметров.');
+      setCloudError(formatFirestoreErrorForUi(err, 'Ошибка сохранения параметров'));
     } finally {
       setIsSavingParams(false);
     }

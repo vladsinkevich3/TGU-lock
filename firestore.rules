@@ -264,7 +264,6 @@ service cloud.firestore {
       allow create: if isVerifiedUser()
         && isValidKeyHash(keyHash)
         && isValidAdminLicenseMeta(incoming(), keyHash)
-        && 'subject' in incoming() && isValidSubject(incoming().subject)
         && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
@@ -292,7 +291,6 @@ service cloud.firestore {
       allow create: if isVerifiedUser()
         && isValidKeyHash(keyHash)
         && isValidLicenseState(incoming(), keyHash)
-        && 'subject' in incoming() && isValidSubject(incoming().subject)
         && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time

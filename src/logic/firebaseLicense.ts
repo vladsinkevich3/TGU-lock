@@ -40,6 +40,7 @@ import {
   VALID_HASHES,
   isValidLicenseSubject,
   inferSubjectFromKeyCode,
+  inferSubjectFromPairId,
   formatWrongSubjectMessage,
   hashLicenseKey,
   generateLicenseKey,
@@ -171,9 +172,12 @@ export async function activateLicenseWithCloud(
       ]);
       if (snap.exists()) {
         const data = snap.data() as CloudLicenseStateDoc;
+        const builtInMatch = BUILT_IN_KEYS.find((b) => b.hash === keyHash);
         const docSubject: LicenseSubject | null = isValidLicenseSubject(data.subject)
           ? data.subject
-          : inferredPrefixSubject;
+          : builtInMatch?.subject ??
+            inferSubjectFromKeyCode(trimmed) ??
+            inferSubjectFromPairId(data.pairId);
 
         if (docSubject && docSubject !== expectedSubject) {
           return {
@@ -476,8 +480,11 @@ export function subscribeToActiveLicenseCloud(
         return;
       }
       const data = snap.data() as CloudLicenseStateDoc;
+      const docSubject = isValidLicenseSubject(data.subject)
+        ? data.subject
+        : inferSubjectFromPairId(data.pairId);
 
-      if (data.active === false || (data.subject && data.subject !== expectedSubject)) {
+      if (data.active === false || (docSubject && docSubject !== expectedSubject)) {
         clearLicense(scope, expectedSubject);
         callbacks.onRevoked();
         return;
@@ -582,11 +589,15 @@ function mergeAdminAndStateDocs(
     const builtIn = BUILT_IN_KEYS.find((b) => b.hash === keyHash);
     const scope: LicenseScope = meta?.scope ?? state?.scope ?? builtIn?.scope ?? 'cipher';
     const keyCode = meta?.keyCode ?? builtIn?.code ?? `${keyHash.slice(0, 12).toUpperCase()}...`;
+    const pairId = meta?.pairId ?? state?.pairId ?? builtIn?.pairId ?? keyHash.slice(0, 12);
     const subject: LicenseSubject = isValidLicenseSubject(meta?.subject)
       ? meta.subject
       : isValidLicenseSubject(state?.subject)
       ? state.subject
-      : builtIn?.subject ?? inferSubjectFromKeyCode(keyCode) ?? 'teplofiz';
+      : builtIn?.subject ??
+        inferSubjectFromKeyCode(keyCode) ??
+        inferSubjectFromPairId(pairId) ??
+        'teplofiz';
 
     list.push({
       keyHash,
@@ -695,7 +706,7 @@ export async function createLicensePairCloud(
     ? subject
     : CURRENT_APP_SUBJECT;
 
-  const pairId = generatePairId();
+  const pairId = generatePairId(validSubject);
   const cipherCode = generateLicenseKey('cipher', validSubject);
   const basementCode = generateLicenseKey('basement', validSubject);
   const [cipherHash, basementHash] = await Promise.all([
@@ -717,7 +728,6 @@ export async function createLicensePairCloud(
       keyCode: item.code,
       ownerName: cleanName,
       scope: item.scope,
-      subject: validSubject,
       pairId,
       active: true,
       isBuiltIn: false,
@@ -730,7 +740,6 @@ export async function createLicensePairCloud(
     const statePayload: Record<string, unknown> = {
       keyHash: item.hash,
       scope: item.scope,
-      subject: validSubject,
       pairId,
       active: true,
       activated: false,
@@ -777,7 +786,6 @@ export async function seedBuiltInLicensesCloud(): Promise<number> {
       keyCode: b.code,
       ownerName: b.ownerName,
       scope: b.scope,
-      subject: b.subject,
       pairId: b.pairId,
       active: true,
       isBuiltIn: true,
@@ -788,7 +796,6 @@ export async function seedBuiltInLicensesCloud(): Promise<number> {
     batch.set(doc(db, LICENSES_COL, b.hash), {
       keyHash: b.hash,
       scope: b.scope,
-      subject: b.subject,
       pairId: b.pairId,
       active: true,
       activated: false,
