@@ -43,6 +43,10 @@ service cloud.firestore {
       return scope == 'cipher' || scope == 'basement';
     }
 
+    function isValidSubject(subject) {
+      return subject == 'teplofiz' || subject == 'tgu' || subject == 'ecology';
+    }
+
     function isAdmin() {
       return isVerifiedUser() && (
         request.auth.token.email == 'vladsinkevich3@gmail.com' ||
@@ -61,7 +65,7 @@ service cloud.firestore {
           'active', 'createdBy', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'keyHash', 'keyCode', 'ownerName', 'scope', 'pairId',
+          'keyHash', 'keyCode', 'ownerName', 'scope', 'subject', 'pairId',
           'active', 'notes', 'isBuiltIn', 'archived', 'isMaster',
           'createdBy', 'createdAt', 'updatedAt'
         ])
@@ -70,6 +74,7 @@ service cloud.firestore {
         && isValidKeyCode(data.keyCode)
         && data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 120
         && isValidScope(data.scope)
+        && (!('subject' in data) || isValidSubject(data.subject))
         && isValidPairId(data.pairId)
         && data.active is bool
         && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
@@ -87,7 +92,7 @@ service cloud.firestore {
           'locked', 'adminRevision', 'createdBy', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'keyHash', 'scope', 'pairId', 'active', 'activated',
+          'keyHash', 'scope', 'subject', 'pairId', 'active', 'activated',
           'activatedAt', 'locked', 'lockedAt', 'rawCipherPreview',
           'cipherSnapshot', 'basementOverrides', 'isMaster', 'adminRevision',
           'createdBy', 'createdAt', 'updatedAt'
@@ -95,6 +100,7 @@ service cloud.firestore {
         && data.keyHash == keyHash
         && isValidKeyHash(data.keyHash)
         && isValidScope(data.scope)
+        && (!('subject' in data) || isValidSubject(data.subject))
         && isValidPairId(data.pairId)
         && data.active is bool
         && data.activated is bool
@@ -114,6 +120,7 @@ service cloud.firestore {
     function hasImmutableLicenseFieldsUnchanged() {
       return incoming().keyHash == existing().keyHash
         && incoming().scope == existing().scope
+        && (!('subject' in existing()) || (('subject' in incoming()) && incoming().subject == existing().subject))
         && incoming().pairId == existing().pairId
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt;
@@ -257,6 +264,7 @@ service cloud.firestore {
       allow create: if isVerifiedUser()
         && isValidKeyHash(keyHash)
         && isValidAdminLicenseMeta(incoming(), keyHash)
+        && 'subject' in incoming() && isValidSubject(incoming().subject)
         && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
@@ -267,11 +275,12 @@ service cloud.firestore {
         && incoming().keyHash == existing().keyHash
         && incoming().keyCode == existing().keyCode
         && incoming().scope == existing().scope
+        && (!('subject' in existing()) || (('subject' in incoming()) && incoming().subject == existing().subject))
         && incoming().pairId == existing().pairId
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['ownerName', 'active', 'notes', 'archived', 'isMaster', 'updatedAt'])
+        && incoming().diff(existing()).affectedKeys().hasOnly(['ownerName', 'active', 'notes', 'archived', 'isMaster', 'subject', 'updatedAt'])
         && isAdmin();
       allow delete: if isVerifiedUser() && isValidKeyHash(keyHash) && isAdmin();
     }
@@ -283,6 +292,7 @@ service cloud.firestore {
       allow create: if isVerifiedUser()
         && isValidKeyHash(keyHash)
         && isValidLicenseState(incoming(), keyHash)
+        && 'subject' in incoming() && isValidSubject(incoming().subject)
         && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
@@ -295,7 +305,7 @@ service cloud.firestore {
           (isVerifiedUser() && isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
             'active', 'activated', 'activatedAt', 'locked', 'lockedAt',
             'rawCipherPreview', 'cipherSnapshot', 'basementOverrides',
-            'isMaster', 'adminRevision', 'updatedAt'
+            'isMaster', 'subject', 'adminRevision', 'updatedAt'
           ]))
           || isActivateAction()
           || isLockCipherAction()

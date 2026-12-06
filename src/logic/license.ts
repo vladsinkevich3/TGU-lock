@@ -12,6 +12,46 @@ import type { DecodedCipher, CalculationOverrides } from './decodeCipher';
 
 export type LicenseScope = 'cipher' | 'basement';
 
+export type LicenseSubject = 'teplofiz' | 'tgu' | 'ecology';
+
+export const CURRENT_APP_SUBJECT: LicenseSubject = 'tgu';
+
+export const MAX_MASTER_KEYS_PER_SUBJECT = 3;
+
+export interface SubjectInfo {
+  id: LicenseSubject;
+  label: string;
+  shortLabel: string;
+  appTitle: string;
+  keyPrefix: string;
+}
+
+export const SUBJECT_LIST: LicenseSubject[] = ['teplofiz', 'tgu', 'ecology'];
+
+export const SUBJECTS_INFO: Record<LicenseSubject, SubjectInfo> = {
+  teplofiz: {
+    id: 'teplofiz',
+    label: 'Теплофизика',
+    shortLabel: 'ТФ',
+    appTitle: 'Теплофизика-Калькулятор',
+    keyPrefix: 'TF',
+  },
+  tgu: {
+    id: 'tgu',
+    label: 'ТГУ',
+    shortLabel: 'ТГУ',
+    appTitle: 'ТГУ (Теплогенерирующие установки)',
+    keyPrefix: 'TGU',
+  },
+  ecology: {
+    id: 'ecology',
+    label: 'Экология',
+    shortLabel: 'ЭКО',
+    appTitle: 'Экология',
+    keyPrefix: 'ECO',
+  },
+};
+
 export interface LicenseStatus {
   cipher: boolean;
   basement: boolean;
@@ -28,6 +68,7 @@ export interface ActiveLicenseSession {
   active: boolean;
   keyHash: string;
   scope: LicenseScope;
+  subject?: LicenseSubject;
   activatedAt: string;
   isCloud?: boolean;
   adminRevision?: number;
@@ -49,6 +90,7 @@ export interface ManagedLicenseRecord {
   keyCode: string;
   ownerName: string;
   scope: LicenseScope;
+  subject: LicenseSubject;
   pairId: string;
   active: boolean;
   activated: boolean;
@@ -69,6 +111,89 @@ export interface ManagedLicenseRecord {
 }
 
 const MASTER_PAIR_STORAGE_KEY = 'teplofiz_master_pair_id_v1';
+const MASTER_KEYS_BY_SUBJECT_STORAGE_KEY = 'teplofiz_master_keys_by_subject_v1';
+
+export function isValidLicenseSubject(val: unknown): val is LicenseSubject {
+  return val === 'teplofiz' || val === 'tgu' || val === 'ecology';
+}
+
+export function inferSubjectFromKeyCode(rawKey?: string | null): LicenseSubject | null {
+  if (!rawKey) return null;
+  const norm = rawKey.trim().toUpperCase();
+  if (norm.startsWith('TGU-')) return 'tgu';
+  if (norm.startsWith('ECO-') || norm.startsWith('ECOLOGY-')) return 'ecology';
+  if (norm.startsWith('TF-') || norm.startsWith('TEPLOFIZ-')) return 'teplofiz';
+  return null;
+}
+
+export function formatWrongSubjectMessage(
+  keySubject: LicenseSubject,
+  expectedSubject: LicenseSubject = CURRENT_APP_SUBJECT
+): string {
+  return `Этот ключ относится к предмету «${SUBJECTS_INFO[keySubject].label}» и не может активировать приложение «${SUBJECTS_INFO[expectedSubject].label}».`;
+}
+
+function emptyMasterKeysMap(): Record<LicenseSubject, string[]> {
+  return {
+    teplofiz: [],
+    tgu: [],
+    ecology: [],
+  };
+}
+
+export function getLocalMasterKeyMap(): Record<LicenseSubject, string[]> {
+  const storage = getSafeStorage();
+  const base = emptyMasterKeysMap();
+  if (!storage) return base;
+  try {
+    const raw = storage.getItem(MASTER_KEYS_BY_SUBJECT_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<Record<LicenseSubject, unknown>>;
+      for (const subj of SUBJECT_LIST) {
+        const arr = parsed?.[subj];
+        if (Array.isArray(arr)) {
+          const unique = Array.from(
+            new Set(arr.filter((x): x is string => typeof x === 'string' && x.length > 0))
+          );
+          base[subj] = unique.slice(0, MAX_MASTER_KEYS_PER_SUBJECT);
+        }
+      }
+      return base;
+    }
+    // Миграция устаревшего единственного MASTER_PAIR_STORAGE_KEY для Теплофизики
+    const legacyPairId = storage.getItem(MASTER_PAIR_STORAGE_KEY);
+    if (legacyPairId) {
+      const localMap = readLocalAdminLicenses();
+      const matchedHashes = BUILT_IN_KEYS.filter((b) => b.pairId === legacyPairId).map(
+        (b) => b.hash
+      );
+      for (const rec of Object.values(localMap)) {
+        if (rec.pairId === legacyPairId && (rec.subject ?? 'teplofiz') === 'teplofiz') {
+          if (!matchedHashes.includes(rec.keyHash)) matchedHashes.push(rec.keyHash);
+        }
+      }
+      base.teplofiz = matchedHashes.slice(0, MAX_MASTER_KEYS_PER_SUBJECT);
+    }
+  } catch {
+    return emptyMasterKeysMap();
+  }
+  return base;
+}
+
+export function getLocalMasterKeyHashes(subject: LicenseSubject = CURRENT_APP_SUBJECT): string[] {
+  return getLocalMasterKeyMap()[subject];
+}
+
+function writeLocalMasterKeyMap(map: Record<LicenseSubject, string[]>): void {
+  const storage = getSafeStorage();
+  if (!storage) return;
+  const normalized: Record<LicenseSubject, string[]> = {
+    teplofiz: Array.from(new Set(map.teplofiz)).slice(0, MAX_MASTER_KEYS_PER_SUBJECT),
+    tgu: Array.from(new Set(map.tgu)).slice(0, MAX_MASTER_KEYS_PER_SUBJECT),
+    ecology: Array.from(new Set(map.ecology)).slice(0, MAX_MASTER_KEYS_PER_SUBJECT),
+  };
+  storage.setItem(MASTER_KEYS_BY_SUBJECT_STORAGE_KEY, JSON.stringify(normalized));
+}
 
 export function getMasterPairId(): string | null {
   const storage = getSafeStorage();
@@ -92,6 +217,7 @@ export interface ActivationResult {
   message: string;
   keyHash?: string;
   activatedScope?: LicenseScope;
+  subject?: LicenseSubject;
   restored?: boolean;
   locked?: boolean;
   isMaster?: boolean;
@@ -100,39 +226,40 @@ export interface ActivationResult {
   isCloud?: boolean;
   adminRevision?: number;
   disabled?: boolean;
+  wrongSubject?: boolean;
 }
 
 export const SCOPES_INFO: Record<LicenseScope, ScopeInfo> = {
   cipher: {
     id: 'cipher',
-    title: 'Расчет по шифру задания',
+    title: 'Основной расчёт котлоагрегата (ТГУ)',
     description:
-      'Разблокирует ввод собственного шифра, смену городов, конструкций стен, покрытий, окон, сохранение проектов и экспорт.',
+      'Разблокирует выбор любого из 47 вариантов топлив (00–46), подбор котла (ДКВР, Е, КЕ, ДЕ, КВ), расчёт теплового баланса, топки и пучков.',
     features: [
-      'Ввод и расшифровка любого шифра задания (с фиксацией после «Рассчитать»)',
-      'Выбор любого из 117 населенных пунктов РБ',
-      'Смена конструкций наружных стен, совмещенных покрытий и оконных блоков',
-      'Сохранение и загрузка вариантов в базу проектов',
-      'Совместно с ключом подвала открывает скачивание отчёта Word (.docx)',
+      'Все 47 вариантов топлив методички БНТУ (Табл. 1–2: угли, мазуты, газы)',
+      'Полный каталог котлоагрегатов (ДКВР, Е/ГМ, КЕ, ДЕ, КВ-ТС/КВ-ГМ)',
+      'Расчёт объёмов, энтальпий (Табл. 6–7), топки и конвективных пучков',
+      'Изменение нагрузки β, температуры уходящих газов ϑ_ух и воздуха t_г.в.',
+      'Сохранение вариантов расчёта и печать итогового отчёта ГОСТ',
     ],
   },
   basement: {
     id: 'basement',
-    title: 'Расчет подвала (СП 2.04.01-2020 Прил. К.1)',
+    title: 'Хвостовые поверхности, ВЭ ВТИ и ВПУ (ТГУ)',
     description:
-      'Разблокирует изменение параметров и расчёт технического подполья, инженерных сетей (СО, ГВС, ТС) и теплопотерь в грунт.',
+      'Разблокирует подбор чугунного экономайзера ВТИ (Табл. 17), расчёт тягодутьевых машин и водно-химического режима.',
     features: [
-      'Тепловой баланс технического подполья по Приложению К.1',
-      'Учет тепловыделений трубопроводов отопления, ГВС и теплосетей',
-      'Расчет приведенного сопротивления перекрытия над техподпольем (ПТП)',
-      'Расчет теплопотерь по 4 расчетным зонам пола и цоколя',
-      'Совместно с ключом шифра открывает скачивание отчёта Word (.docx)',
+      'Выбор ребристой трубы ВТИ (1500 / 2000 / 2500 / 3000 мм) и числа труб n₁',
+      'Проверка запаса до кипения в некипящем экономайзере (≥ 20 °C)',
+      'Подбор дутьевых вентиляторов, дымососов и расчёт продувки / ВПУ',
+      'Совместно с основным ключом ТГУ открывает полный отчёт и сохранение',
     ],
   },
 };
 
 export interface BuiltInKeyDef {
   scope: LicenseScope;
+  subject: LicenseSubject;
   code: string;
   hash: string;
   pairId: string;
@@ -142,6 +269,7 @@ export interface BuiltInKeyDef {
 export const BUILT_IN_KEYS: BuiltInKeyDef[] = [
   {
     scope: 'cipher',
+    subject: 'teplofiz',
     code: 'CIPHER-DEMO-2026-X1',
     hash: 'a85f04f1a20ae6e8158bcbb4e0e66416025ed594c36f93f13dcd9afcaca8ac64',
     pairId: 'builtin-demo-1',
@@ -149,6 +277,7 @@ export const BUILT_IN_KEYS: BuiltInKeyDef[] = [
   },
   {
     scope: 'basement',
+    subject: 'teplofiz',
     code: 'BASEMENT-DEMO-2026-B1',
     hash: '112863d63d6329df7371829b3e7a4124a3bff1150d2262518021a6cc84fe6153',
     pairId: 'builtin-demo-1',
@@ -156,6 +285,7 @@ export const BUILT_IN_KEYS: BuiltInKeyDef[] = [
   },
   {
     scope: 'cipher',
+    subject: 'teplofiz',
     code: 'BNTU-CIPHER-PASS-7K',
     hash: '4ca58add106d5624fd35f406a8089ec3270edc670a63e32bb0a5fb8504f9ac0e',
     pairId: 'builtin-bntu-2',
@@ -163,6 +293,7 @@ export const BUILT_IN_KEYS: BuiltInKeyDef[] = [
   },
   {
     scope: 'basement',
+    subject: 'teplofiz',
     code: 'BNTU-BASEMENT-PASS-8Z',
     hash: '107183db1be81fc5adf4e5cab5fb8de63d0f6988021eef3a4ef7975ca9a66bd2',
     pairId: 'builtin-bntu-2',
@@ -170,6 +301,7 @@ export const BUILT_IN_KEYS: BuiltInKeyDef[] = [
   },
   {
     scope: 'cipher',
+    subject: 'teplofiz',
     code: 'CALC-MASTER-BY-99',
     hash: '78ac77a7893b9085eeffb7aa193ca086c6a73e40a45157d021200ae9353ecea9',
     pairId: 'builtin-master-3',
@@ -177,6 +309,7 @@ export const BUILT_IN_KEYS: BuiltInKeyDef[] = [
   },
   {
     scope: 'basement',
+    subject: 'teplofiz',
     code: 'CELLAR-THERMAL-KEY-3',
     hash: 'b40c1eb7605c5d0a94f2e691c7c51d62f5872c4ec06d1fd99969f140574a22a4',
     pairId: 'builtin-master-3',
@@ -184,6 +317,7 @@ export const BUILT_IN_KEYS: BuiltInKeyDef[] = [
   },
   {
     scope: 'cipher',
+    subject: 'teplofiz',
     code: 'STUDENT-PRO-CIPHER',
     hash: 'f4857b37a8ea8fe02522d8849d99d59a05ed979aa67be2c3759d3e46d33b9364',
     pairId: 'builtin-pro-4',
@@ -191,6 +325,7 @@ export const BUILT_IN_KEYS: BuiltInKeyDef[] = [
   },
   {
     scope: 'basement',
+    subject: 'teplofiz',
     code: 'BASEMENT-PRO-EXP-77',
     hash: '2dde03b66fef166308bf3ab5bc20bfc3ee030ec70454876eb7fe02074cf1e296',
     pairId: 'builtin-pro-4',
@@ -198,6 +333,7 @@ export const BUILT_IN_KEYS: BuiltInKeyDef[] = [
   },
   {
     scope: 'cipher',
+    subject: 'teplofiz',
     code: 'TEST-CIPHER',
     hash: 'a8029bd5f35464b657cd0895c0b6baba8b04dd7da10d7cfd2051832c733a219f',
     pairId: 'builtin-test-5',
@@ -205,6 +341,7 @@ export const BUILT_IN_KEYS: BuiltInKeyDef[] = [
   },
   {
     scope: 'basement',
+    subject: 'teplofiz',
     code: 'TEST-BASEMENT',
     hash: '9b5594d00f34a3f9dd13605dc10c43899e27c52f92d96af74e0d9783732c1e97',
     pairId: 'builtin-test-5',
@@ -221,6 +358,16 @@ const LOCK_STORAGE_KEYS: Record<LicenseScope, string> = {
   cipher: 'teplofiz_lock_cipher_v1',
   basement: 'teplofiz_lock_basement_v1',
 };
+
+function getSessionStorageKey(scope: LicenseScope, subject: LicenseSubject = CURRENT_APP_SUBJECT): string {
+  if (subject === 'teplofiz') return STORAGE_KEYS[scope];
+  return `${subject}_lic_${scope}_v1`;
+}
+
+function getLockStorageKey(scope: LicenseScope, subject: LicenseSubject = CURRENT_APP_SUBJECT): string {
+  if (subject === 'teplofiz') return LOCK_STORAGE_KEYS[scope];
+  return `${subject}_lock_${scope}_v1`;
+}
 
 /** Постоянное хранилище привязанных расчётов по хешу ключа (НЕ очищается при сбросе/выходе из ключа!) */
 const KEY_SNAPSHOTS_STORAGE_KEY = 'teplofiz_key_snapshots_v1';
@@ -294,7 +441,10 @@ export function formatBasementPreview(ov?: Partial<CalculationOverrides> | null)
 /**
  * Генерация уникального читаемого ключа лицензии (соответствует ^[A-Z0-9\-]+$)
  */
-export function generateLicenseKey(scope: LicenseScope): string {
+export function generateLicenseKey(
+  scope: LicenseScope,
+  subject: LicenseSubject = CURRENT_APP_SUBJECT
+): string {
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   const randomGroup = (len: number) => {
     const bytes = new Uint8Array(len);
@@ -309,8 +459,9 @@ export function generateLicenseKey(scope: LicenseScope): string {
     }
     return res;
   };
-  const prefix = scope === 'cipher' ? 'CIPH' : 'BASE';
-  return `${prefix}-${randomGroup(4)}-${randomGroup(4)}-${randomGroup(4)}`;
+  const subjPrefix = SUBJECTS_INFO[subject].keyPrefix;
+  const scopePrefix = scope === 'cipher' ? 'CIPH' : 'BASE';
+  return `${subjPrefix}-${scopePrefix}-${randomGroup(4)}-${randomGroup(4)}-${randomGroup(4)}`;
 }
 
 export function generatePairId(): string {
@@ -438,17 +589,19 @@ export function writeLocalAdminLicenses(map: Record<string, ManagedLicenseRecord
 export function getAllLocalManagedLicenses(): ManagedLicenseRecord[] {
   const localMap = readLocalAdminLicenses();
   const snapshotsMap = readKeySnapshotsMap();
-  const masterPairId = getMasterPairId();
+  const masterMap = getLocalMasterKeyMap();
   const merged = new Map<string, ManagedLicenseRecord>();
 
   // Сначала встроенные ключи (если ещё не переопределены)
   for (const b of BUILT_IN_KEYS) {
     const snap = snapshotsMap[b.hash];
+    const subjMasterSet = new Set(masterMap[b.subject]);
     merged.set(b.hash, {
       keyHash: b.hash,
       keyCode: b.code,
       ownerName: b.ownerName,
       scope: b.scope,
+      subject: b.subject,
       pairId: b.pairId,
       active: true,
       activated: Boolean(snap),
@@ -464,7 +617,7 @@ export function getAllLocalManagedLicenses(): ManagedLicenseRecord[] {
           : null,
       isBuiltIn: true,
       archived: false,
-      isMaster: Boolean(masterPairId && b.pairId === masterPairId),
+      isMaster: subjMasterSet.has(b.hash),
       adminRevision: 0,
       source: 'local',
     });
@@ -472,13 +625,16 @@ export function getAllLocalManagedLicenses(): ManagedLicenseRecord[] {
 
   for (const rec of Object.values(localMap)) {
     const snap = snapshotsMap[rec.keyHash];
+    const subject: LicenseSubject = isValidLicenseSubject(rec.subject)
+      ? rec.subject
+      : inferSubjectFromKeyCode(rec.keyCode) ?? 'teplofiz';
+    const subjMasterSet = new Set(masterMap[subject]);
     merged.set(rec.keyHash, {
       ...rec,
+      subject,
       archived: Boolean(rec.archived),
       isMaster:
-        rec.isMaster !== undefined
-          ? Boolean(rec.isMaster)
-          : Boolean(masterPairId && rec.pairId === masterPairId),
+        rec.isMaster !== undefined ? Boolean(rec.isMaster) : subjMasterSet.has(rec.keyHash),
       locked: rec.locked || Boolean(snap?.locked && rec.adminRevision === 0),
       cipherSnapshot:
         rec.scope === 'cipher'
@@ -499,15 +655,19 @@ export function getAllLocalManagedLicenses(): ManagedLicenseRecord[] {
 
 export async function createLocalLicensePair(
   ownerName: string,
-  notes = ''
+  notes = '',
+  subject: LicenseSubject = CURRENT_APP_SUBJECT
 ): Promise<{ cipher: ManagedLicenseRecord; basement: ManagedLicenseRecord }> {
   const cleanName = ownerName.trim().slice(0, 120) || 'Без имени';
   const cleanNotes = notes.trim().slice(0, 300);
+  const validSubject: LicenseSubject = isValidLicenseSubject(subject)
+    ? subject
+    : CURRENT_APP_SUBJECT;
   const pairId = generatePairId();
   const now = new Date().toISOString();
 
-  const cipherCode = generateLicenseKey('cipher');
-  const basementCode = generateLicenseKey('basement');
+  const cipherCode = generateLicenseKey('cipher', validSubject);
+  const basementCode = generateLicenseKey('basement', validSubject);
   const [cipherHash, basementHash] = await Promise.all([
     hashLicenseKey(cipherCode),
     hashLicenseKey(basementCode),
@@ -518,6 +678,7 @@ export async function createLocalLicensePair(
     keyCode: cipherCode,
     ownerName: cleanName,
     scope: 'cipher',
+    subject: validSubject,
     pairId,
     active: true,
     activated: false,
@@ -539,6 +700,7 @@ export async function createLocalLicensePair(
     keyCode: basementCode,
     ownerName: cleanName,
     scope: 'basement',
+    subject: validSubject,
     pairId,
     active: true,
     activated: false,
@@ -566,49 +728,67 @@ export async function createLocalLicensePair(
 export function upsertLocalAdminLicense(record: ManagedLicenseRecord): void {
   const map = readLocalAdminLicenses();
   const now = new Date().toISOString();
+  const subject: LicenseSubject = isValidLicenseSubject(record.subject)
+    ? record.subject
+    : inferSubjectFromKeyCode(record.keyCode) ?? CURRENT_APP_SUBJECT;
+  const nextIsMaster = Boolean(record.isMaster);
+
   map[record.keyHash] = {
     ...record,
+    subject,
     archived: Boolean(record.archived),
-    isMaster: Boolean(record.isMaster),
+    isMaster: nextIsMaster,
     updatedAt: now,
     source: 'local',
   };
   writeLocalAdminLicenses(map);
 
-  // Если эта лицензия сейчас активна в текущем браузере — применить статус/снимок сразу
-  const currentSession = getActiveLicenseSession(record.scope);
+  // Синхронизируем список мастер-ключей предмета
+  const masterMap = getLocalMasterKeyMap();
+  const currentList = masterMap[subject];
+  if (nextIsMaster && !currentList.includes(record.keyHash)) {
+    masterMap[subject] = [...currentList, record.keyHash].slice(0, MAX_MASTER_KEYS_PER_SUBJECT);
+    writeLocalMasterKeyMap(masterMap);
+  } else if (!nextIsMaster && currentList.includes(record.keyHash)) {
+    masterMap[subject] = currentList.filter((h) => h !== record.keyHash);
+    writeLocalMasterKeyMap(masterMap);
+  }
+
+  // Если эта лицензия сейчас активна в текущем браузере для своего предмета — применить статус/снимок сразу
+  const currentSession = getActiveLicenseSession(record.scope, subject);
   if (currentSession && currentSession.keyHash === record.keyHash) {
     if (!record.active) {
-      clearLicense(record.scope);
+      clearLicense(record.scope, subject);
       return;
     }
-    if (Boolean(currentSession.isMaster) !== Boolean(record.isMaster)) {
+    if (Boolean(currentSession.isMaster) !== nextIsMaster) {
       const storage = getSafeStorage();
       if (storage) {
         storage.setItem(
-          STORAGE_KEYS[record.scope],
+          getSessionStorageKey(record.scope, subject),
           JSON.stringify({
             ...currentSession,
-            isMaster: Boolean(record.isMaster),
+            subject,
+            isMaster: nextIsMaster,
             adminRevision: record.adminRevision,
           })
         );
       }
     }
     const snap = record.scope === 'cipher' ? record.cipherSnapshot : record.basementOverrides;
-    if (record.isMaster) {
-      clearCalculationLock('cipher');
-      clearCalculationLock('basement');
+    if (nextIsMaster) {
+      clearCalculationLock('cipher', subject);
+      clearCalculationLock('basement', subject);
     } else if (record.locked && snap) {
       saveKeySnapshot(record.keyHash, record.scope, snap, {
         locked: true,
         lockedAt: record.lockedAt ?? now,
         rawCipherPreview: record.rawCipherPreview,
       });
-      writeActiveLockStorage(record.scope, snap, record.lockedAt ?? now);
+      writeActiveLockStorage(record.scope, snap, record.lockedAt ?? now, subject);
     } else if (!record.locked) {
       clearSavedKeySnapshot(record.keyHash);
-      clearCalculationLock(record.scope);
+      clearCalculationLock(record.scope, subject);
     }
   } else {
     const snap = record.scope === 'cipher' ? record.cipherSnapshot : record.basementOverrides;
@@ -627,68 +807,149 @@ export function upsertLocalAdminLicense(record: ManagedLicenseRecord): void {
 }
 
 /**
- * Назначение или снятие мастер-лицензии в локальном реестре (поддерживает и встроенные пары).
- * Мастер-лицензия открывает оба раздела без фиксации и без паролей на экспорт/слои.
+ * Установка списка мастер-ключей (до 3 ключей) для конкретного предмета в локальном реестре.
+ * НЕ затрагивает мастер-ключи других предметов!
  */
-export function setLocalMasterPair(pairId: string | null): void {
+export function setLocalMasterKeysForSubject(
+  subject: LicenseSubject,
+  targetKeyHashes: string[]
+): string[] {
   const storage = getSafeStorage();
   const map = readLocalAdminLicenses();
   const all = getAllLocalManagedLicenses();
   const now = new Date().toISOString();
 
+  const validForSubject = new Set(
+    all.filter((r) => r.subject === subject).map((r) => r.keyHash)
+  );
+  const nextHashes = Array.from(
+    new Set(targetKeyHashes.filter((h) => validForSubject.has(h)))
+  ).slice(0, MAX_MASTER_KEYS_PER_SUBJECT);
+  const nextSet = new Set(nextHashes);
+
   for (const keyHash of Object.keys(map)) {
-    if (map[keyHash].isMaster && map[keyHash].pairId !== pairId) {
+    const recSubj: LicenseSubject = isValidLicenseSubject(map[keyHash].subject)
+      ? map[keyHash].subject
+      : inferSubjectFromKeyCode(map[keyHash].keyCode) ?? 'teplofiz';
+    if (recSubj !== subject) continue;
+    const shouldBeMaster = nextSet.has(keyHash);
+    if (Boolean(map[keyHash].isMaster) !== shouldBeMaster) {
       map[keyHash] = {
         ...map[keyHash],
-        isMaster: false,
+        subject: recSubj,
+        isMaster: shouldBeMaster,
         updatedAt: now,
       };
     }
   }
 
-  if (pairId) {
-    for (const rec of all) {
-      if (rec.pairId === pairId) {
-        map[rec.keyHash] = {
-          ...(map[rec.keyHash] ?? rec),
-          isMaster: true,
-          updatedAt: now,
-          source: 'local',
-        };
-      }
+  for (const rec of all) {
+    if (rec.subject === subject && nextSet.has(rec.keyHash)) {
+      map[rec.keyHash] = {
+        ...(map[rec.keyHash] ?? rec),
+        subject,
+        isMaster: true,
+        updatedAt: now,
+        source: 'local',
+      };
     }
   }
 
   writeLocalAdminLicenses(map);
 
+  const masterMap = getLocalMasterKeyMap();
+  masterMap[subject] = nextHashes;
+  writeLocalMasterKeyMap(masterMap);
+
   if (storage) {
-    if (pairId) {
-      storage.setItem(MASTER_PAIR_STORAGE_KEY, pairId);
-    } else {
+    if (subject === CURRENT_APP_SUBJECT && nextHashes.length === 0) {
       storage.removeItem(MASTER_PAIR_STORAGE_KEY);
     }
-
-    // Синхронизируем активные локальные сессии в текущем браузере
+    // Синхронизируем активные локальные сессии соответствующего предмета в текущем браузере
     for (const scope of ['cipher', 'basement'] as const) {
-      const ses = getActiveLicenseSession(scope);
+      const ses = getActiveLicenseSession(scope, subject);
       if (ses && !ses.isCloud) {
         const rec = map[ses.keyHash];
-        const nextMaster = Boolean(rec?.isMaster && rec.active !== false);
+        const nextMaster = Boolean(rec?.isMaster && rec.active !== false && rec.subject === subject);
         if (Boolean(ses.isMaster) !== nextMaster) {
           storage.setItem(
-            STORAGE_KEYS[scope],
-            JSON.stringify({ ...ses, isMaster: nextMaster })
+            getSessionStorageKey(scope, subject),
+            JSON.stringify({ ...ses, subject, isMaster: nextMaster })
           );
         }
         if (nextMaster) {
-          clearCalculationLock('cipher');
-          clearCalculationLock('basement');
+          clearCalculationLock('cipher', subject);
+          clearCalculationLock('basement', subject);
         }
       }
     }
   }
 
   dispatchLicenseChangeEvent();
+  return nextHashes;
+}
+
+/**
+ * Переключение статуса мастер-ключа для одного ключа (лимит 3 на каждый предмет).
+ */
+export function toggleLocalMasterKey(
+  keyHash: string,
+  makeMaster: boolean
+): { ok: boolean; message?: string } {
+  const all = getAllLocalManagedLicenses();
+  const target = all.find((r) => r.keyHash === keyHash);
+  if (!target) {
+    return { ok: false, message: 'Ключ не найден в реестре.' };
+  }
+  const currentForSubject = all
+    .filter((r) => r.subject === target.subject && r.isMaster)
+    .map((r) => r.keyHash);
+
+  if (makeMaster) {
+    if (currentForSubject.includes(keyHash)) {
+      return { ok: true };
+    }
+    if (currentForSubject.length >= MAX_MASTER_KEYS_PER_SUBJECT) {
+      return {
+        ok: false,
+        message: `Для предмета «${SUBJECTS_INFO[target.subject].label}» уже выбрано максимум ${MAX_MASTER_KEYS_PER_SUBJECT} мастер-ключа. Сначала снимите один из них.`,
+      };
+    }
+    setLocalMasterKeysForSubject(target.subject, [...currentForSubject, keyHash]);
+    return { ok: true };
+  }
+
+  setLocalMasterKeysForSubject(
+    target.subject,
+    currentForSubject.filter((h) => h !== keyHash)
+  );
+  return { ok: true };
+}
+
+/**
+ * Назначение или снятие мастер-лицензии по паре в локальном реестре (оставлено для обратной совместимости).
+ */
+export function setLocalMasterPair(
+  pairId: string | null,
+  subject: LicenseSubject = CURRENT_APP_SUBJECT
+): void {
+  const storage = getSafeStorage();
+  if (!pairId) {
+    setLocalMasterKeysForSubject(subject, []);
+    if (storage && subject === CURRENT_APP_SUBJECT) {
+      storage.removeItem(MASTER_PAIR_STORAGE_KEY);
+    }
+    return;
+  }
+  const all = getAllLocalManagedLicenses();
+  const pairHashes = all
+    .filter((r) => r.pairId === pairId && r.subject === subject)
+    .map((r) => r.keyHash)
+    .slice(0, MAX_MASTER_KEYS_PER_SUBJECT);
+  if (storage && subject === CURRENT_APP_SUBJECT) {
+    storage.setItem(MASTER_PAIR_STORAGE_KEY, pairId);
+  }
+  setLocalMasterKeysForSubject(subject, pairHashes);
 }
 
 /**
@@ -718,21 +979,33 @@ export function deleteLocalAdminLicense(keyHash: string): void {
   const existing = map[keyHash];
   if (existing) {
     const deletedPairId = existing.pairId;
+    const subj: LicenseSubject = isValidLicenseSubject(existing.subject)
+      ? existing.subject
+      : inferSubjectFromKeyCode(existing.keyCode) ?? 'teplofiz';
     delete map[keyHash];
     writeLocalAdminLicenses(map);
-    const session = getActiveLicenseSession(existing.scope);
-    if (session && session.keyHash === keyHash) {
-      clearLicense(existing.scope);
+
+    const masterMap = getLocalMasterKeyMap();
+    if (masterMap[subj].includes(keyHash)) {
+      masterMap[subj] = masterMap[subj].filter((h) => h !== keyHash);
+      writeLocalMasterKeyMap(masterMap);
     }
-    const masterPairId = getMasterPairId();
-    if (
-      masterPairId &&
-      masterPairId === deletedPairId &&
-      !Object.values(map).some((r) => r.pairId === deletedPairId) &&
-      !BUILT_IN_KEYS.some((b) => b.pairId === deletedPairId)
-    ) {
-      const storage = getSafeStorage();
-      storage?.removeItem(MASTER_PAIR_STORAGE_KEY);
+
+    const session = getActiveLicenseSession(existing.scope, subj);
+    if (session && session.keyHash === keyHash) {
+      clearLicense(existing.scope, subj);
+    }
+    if (subj === CURRENT_APP_SUBJECT) {
+      const masterPairId = getMasterPairId();
+      if (
+        masterPairId &&
+        masterPairId === deletedPairId &&
+        !Object.values(map).some((r) => r.pairId === deletedPairId) &&
+        !BUILT_IN_KEYS.some((b) => b.pairId === deletedPairId)
+      ) {
+        const storage = getSafeStorage();
+        storage?.removeItem(MASTER_PAIR_STORAGE_KEY);
+      }
     }
   }
   clearSavedKeySnapshot(keyHash);
@@ -741,15 +1014,22 @@ export function deleteLocalAdminLicense(keyHash: string): void {
 
 // --- Активная сессия лицензии в текущем браузере ---
 
-export function getActiveLicenseSession(scope: LicenseScope): ActiveLicenseSession | null {
+export function getActiveLicenseSession(
+  scope: LicenseScope,
+  subject: LicenseSubject = CURRENT_APP_SUBJECT
+): ActiveLicenseSession | null {
   const storage = getSafeStorage();
   if (!storage) return null;
   try {
-    const item = storage.getItem(STORAGE_KEYS[scope]);
+    const item = storage.getItem(getSessionStorageKey(scope, subject));
     if (!item) return null;
-    const parsed = JSON.parse(item);
+    const parsed = JSON.parse(item) as ActiveLicenseSession;
     if (parsed && parsed.active === true && typeof parsed.keyHash === 'string') {
-      return parsed as ActiveLicenseSession;
+      const parsedSubject = parsed.subject ?? 'teplofiz';
+      if (parsedSubject !== subject) {
+        return null;
+      }
+      return parsed;
     }
     return null;
   } catch {
@@ -757,38 +1037,71 @@ export function getActiveLicenseSession(scope: LicenseScope): ActiveLicenseSessi
   }
 }
 
-export function getActiveKeyHash(scope: LicenseScope): string | null {
-  return getActiveLicenseSession(scope)?.keyHash ?? null;
+export function getActiveKeyHash(
+  scope: LicenseScope,
+  subject: LicenseSubject = CURRENT_APP_SUBJECT
+): string | null {
+  return getActiveLicenseSession(scope, subject)?.keyHash ?? null;
 }
 
 export function saveActiveLicenseSession(
   scope: LicenseScope,
   keyHash: string,
-  extra?: { isCloud?: boolean; adminRevision?: number; isMaster?: boolean }
+  extra?: {
+    isCloud?: boolean;
+    adminRevision?: number;
+    isMaster?: boolean;
+    subject?: LicenseSubject;
+  }
 ): void {
   const storage = getSafeStorage();
   if (!storage) return;
-  const prev = getActiveLicenseSession(scope);
+  const targetSubject = extra?.subject ?? CURRENT_APP_SUBJECT;
+  const prev = getActiveLicenseSession(scope, targetSubject);
   const record: ActiveLicenseSession = {
     active: true,
     keyHash,
     scope,
+    subject: targetSubject,
     activatedAt: prev && prev.keyHash === keyHash ? prev.activatedAt : new Date().toISOString(),
     isCloud: extra?.isCloud ?? false,
     adminRevision: extra?.adminRevision ?? 0,
     isMaster: extra?.isMaster ?? false,
   };
-  storage.setItem(STORAGE_KEYS[scope], JSON.stringify(record));
+  storage.setItem(getSessionStorageKey(scope, targetSubject), JSON.stringify(record));
   dispatchLicenseChangeEvent();
+}
+
+function getRecordSubject(
+  localRec: ManagedLicenseRecord | undefined,
+  builtIn: BuiltInKeyDef | undefined,
+  session?: ActiveLicenseSession | null
+): LicenseSubject {
+  if (localRec) {
+    if (isValidLicenseSubject(localRec.subject)) return localRec.subject;
+    const inferred = inferSubjectFromKeyCode(localRec.keyCode);
+    if (inferred) return inferred;
+  }
+  if (builtIn) return builtIn.subject;
+  if (session?.subject && isValidLicenseSubject(session.subject)) return session.subject;
+  return 'teplofiz';
 }
 
 function isSessionMaster(
   session: ActiveLicenseSession | null,
   localMap: Record<string, ManagedLicenseRecord>,
-  masterPairId: string | null
+  masterHashes: string[],
+  expectedSubject: LicenseSubject = CURRENT_APP_SUBJECT
 ): boolean {
   if (!session) return false;
+  if ((session.subject ?? 'teplofiz') !== expectedSubject) {
+    return false;
+  }
   const localRec = localMap[session.keyHash];
+  const builtIn = BUILT_IN_KEYS.find((b) => b.hash === session.keyHash);
+  if (getRecordSubject(localRec, builtIn, session) !== expectedSubject) {
+    return false;
+  }
   if (localRec && localRec.active === false) {
     return false;
   }
@@ -798,14 +1111,8 @@ function isSessionMaster(
   if (localRec?.isMaster === true) {
     return true;
   }
-  if (masterPairId && !session.isCloud) {
-    if (localRec) {
-      return localRec.isMaster !== false && localRec.pairId === masterPairId;
-    }
-    const builtIn = BUILT_IN_KEYS.find((b) => b.hash === session.keyHash);
-    if (builtIn && builtIn.pairId === masterPairId) {
-      return true;
-    }
+  if (!session.isCloud && masterHashes.includes(session.keyHash)) {
+    return localRec ? localRec.isMaster !== false : Boolean(builtIn);
   }
   return false;
 }
@@ -813,26 +1120,36 @@ function isSessionMaster(
 /**
  * Проверка, активна ли в текущей сессии мастер-лицензия (без каких-либо ограничений)
  */
-export function isMasterLicenseActive(): boolean {
+export function isMasterLicenseActive(subject: LicenseSubject = CURRENT_APP_SUBJECT): boolean {
   const localMap = readLocalAdminLicenses();
-  const masterPairId = getMasterPairId();
+  const masterHashes = getLocalMasterKeyHashes(subject);
   return (
-    isSessionMaster(getActiveLicenseSession('cipher'), localMap, masterPairId) ||
-    isSessionMaster(getActiveLicenseSession('basement'), localMap, masterPairId)
+    isSessionMaster(getActiveLicenseSession('cipher', subject), localMap, masterHashes, subject) ||
+    isSessionMaster(getActiveLicenseSession('basement', subject), localMap, masterHashes, subject)
   );
 }
 
 /**
  * Проверка, активирована ли лицензия для указанной области
  */
-export function isLicenseActive(scope: LicenseScope): boolean {
-  if (isMasterLicenseActive()) {
+export function isLicenseActive(
+  scope: LicenseScope,
+  subject: LicenseSubject = CURRENT_APP_SUBJECT
+): boolean {
+  if (isMasterLicenseActive(subject)) {
     return true;
   }
-  const session = getActiveLicenseSession(scope);
+  const session = getActiveLicenseSession(scope, subject);
   if (!session) return false;
+  if ((session.subject ?? 'teplofiz') !== subject) {
+    return false;
+  }
   const localMap = readLocalAdminLicenses();
   const localRec = localMap[session.keyHash];
+  const builtIn = BUILT_IN_KEYS.find((b) => b.hash === session.keyHash);
+  if (getRecordSubject(localRec, builtIn, session) !== subject) {
+    return false;
+  }
   if (localRec && localRec.active === false) {
     return false;
   }
@@ -842,58 +1159,99 @@ export function isLicenseActive(scope: LicenseScope): boolean {
 /**
  * Проверка, открыт ли доступ к отчёту Word (требуются ОБА ключа: шифр и подвал, либо мастер-лицензия)
  */
-export function isWordExportLicensed(status?: LicenseStatus): boolean {
-  if (!status && isMasterLicenseActive()) return true;
-  const s = status ?? getLicenseStatus();
+export function isWordExportLicensed(
+  status?: LicenseStatus,
+  subject: LicenseSubject = CURRENT_APP_SUBJECT
+): boolean {
+  if (!status && isMasterLicenseActive(subject)) return true;
+  const s = status ?? getLicenseStatus(subject);
   return Boolean(s.cipher && s.basement);
 }
 
 /**
  * Получение текущего статуса всех лицензий
  */
-export function getLicenseStatus(): LicenseStatus {
-  if (isMasterLicenseActive()) {
+export function getLicenseStatus(subject: LicenseSubject = CURRENT_APP_SUBJECT): LicenseStatus {
+  if (isMasterLicenseActive(subject)) {
     return { cipher: true, basement: true };
   }
   return {
-    cipher: isLicenseActive('cipher'),
-    basement: isLicenseActive('basement'),
+    cipher: isLicenseActive('cipher', subject),
+    basement: isLicenseActive('basement', subject),
   };
 }
 
-function writeActiveLockStorage<T>(scope: LicenseScope, snapshot: T, lockedAt?: string): void {
+function writeActiveLockStorage<T>(
+  scope: LicenseScope,
+  snapshot: T,
+  lockedAt?: string,
+  subject: LicenseSubject = CURRENT_APP_SUBJECT
+): void {
   const storage = getSafeStorage();
   if (!storage) return;
   const record = {
     locked: true,
     scope,
+    subject,
     lockedAt: lockedAt || new Date().toISOString(),
     snapshot,
   };
-  storage.setItem(LOCK_STORAGE_KEYS[scope], JSON.stringify(record));
+  storage.setItem(getLockStorageKey(scope, subject), JSON.stringify(record));
 }
 
 /**
- * Локальная активация лицензии по ключу (с восстановлением ранее зафиксированного расчёта!)
+ * Локальная активация лицензии по ключу (с восстановлением ранее зафиксированного расчёта
+ * и строгой изоляцией по предмету: ключи ТГУ и Экологии не активируют Теплофизику и наоборот!)
  */
 export async function activateLicense(
   scope: LicenseScope,
-  rawKey: string
+  rawKey: string,
+  expectedSubject: LicenseSubject = CURRENT_APP_SUBJECT
 ): Promise<ActivationResult> {
   const trimmed = rawKey.trim();
   if (!trimmed) {
     return { success: false, message: 'Пожалуйста, введите ключ активации.' };
   }
 
+  const inferredPrefixSubject = inferSubjectFromKeyCode(trimmed);
+  if (inferredPrefixSubject && inferredPrefixSubject !== expectedSubject) {
+    return {
+      success: false,
+      wrongSubject: true,
+      subject: inferredPrefixSubject,
+      message: formatWrongSubjectMessage(inferredPrefixSubject, expectedSubject),
+    };
+  }
+
   const computedHash = await hashLicenseKey(trimmed);
   const localMap = readLocalAdminLicenses();
   const localRec = localMap[computedHash];
   const builtInRec = BUILT_IN_KEYS.find((b) => b.hash === computedHash);
-  const masterPairId = getMasterPairId();
-  const keyPairId = localRec?.pairId ?? builtInRec?.pairId ?? null;
+
+  const resolvedSubject: LicenseSubject | null = localRec
+    ? isValidLicenseSubject(localRec.subject)
+      ? localRec.subject
+      : inferSubjectFromKeyCode(localRec.keyCode) ?? inferredPrefixSubject ?? 'teplofiz'
+    : builtInRec
+    ? builtInRec.subject
+    : inferredPrefixSubject;
+
+  if (resolvedSubject && resolvedSubject !== expectedSubject) {
+    return {
+      success: false,
+      wrongSubject: true,
+      subject: resolvedSubject,
+      message: formatWrongSubjectMessage(resolvedSubject, expectedSubject),
+    };
+  }
+
+  const masterHashes = getLocalMasterKeyHashes(expectedSubject);
   const isKeyMaster = Boolean(
-    localRec?.isMaster === true ||
-      (masterPairId && keyPairId && keyPairId === masterPairId && localRec?.isMaster !== false)
+    localRec
+      ? localRec.isMaster === true && resolvedSubject === expectedSubject
+      : builtInRec &&
+          builtInRec.subject === expectedSubject &&
+          masterHashes.includes(computedHash)
   );
 
   // Если ключ есть в локальном админ-реестре
@@ -911,11 +1269,11 @@ export async function activateLicense(
         message: `Этот ключ предназначен для области «${SCOPES_INFO[localRec.scope].title}», а не «${SCOPES_INFO[scope].title}».`,
       };
     }
-  } else if (!VALID_HASHES[scope].has(computedHash)) {
-    if (!(builtInRec && isKeyMaster)) {
+  } else if (expectedSubject !== 'teplofiz' || !VALID_HASHES[scope].has(computedHash)) {
+    if (!(builtInRec && builtInRec.subject === expectedSubject && isKeyMaster)) {
       return {
         success: false,
-        message: `Неверный ключ для области «${SCOPES_INFO[scope].title}». Проверьте правильность ввода символов.`,
+        message: `Неверный ключ для области «${SCOPES_INFO[scope].title}» (${SUBJECTS_INFO[expectedSubject].label}). Проверьте правильность ввода символов.`,
       };
     }
   }
@@ -924,8 +1282,8 @@ export async function activateLicense(
 
   try {
     if (isKeyMaster) {
-      clearCalculationLock('cipher');
-      clearCalculationLock('basement');
+      clearCalculationLock('cipher', expectedSubject);
+      clearCalculationLock('basement', expectedSubject);
 
       if (localRec && !localRec.activated) {
         localMap[computedHash] = {
@@ -941,17 +1299,19 @@ export async function activateLicense(
         isCloud: false,
         adminRevision: localRec?.adminRevision ?? 0,
         isMaster: true,
+        subject: expectedSubject,
       });
 
       return {
         success: true,
         keyHash: computedHash,
         activatedScope: targetScope,
+        subject: expectedSubject,
         restored: false,
         locked: false,
         isMaster: true,
         message:
-          'Мастер-лицензия активирована! Открыт полный доступ к шифру, подвалу, слоям, Word и Excel без ограничений и фиксации.',
+          'Мастер-лицензия активирована! Открыт полный доступ к выбранному предмету без ограничений и фиксации.',
       };
     }
 
@@ -976,7 +1336,8 @@ export async function activateLicense(
       writeActiveLockStorage(
         scope,
         restoredSnapshot,
-        localRec?.lockedAt ?? vaultEntry?.lockedAt ?? undefined
+        localRec?.lockedAt ?? vaultEntry?.lockedAt ?? undefined,
+        expectedSubject
       );
       saveKeySnapshot(computedHash, scope, restoredSnapshot, {
         locked: true,
@@ -984,7 +1345,7 @@ export async function activateLicense(
         rawCipherPreview: localRec?.rawCipherPreview ?? vaultEntry?.rawCipherPreview,
       });
     } else {
-      clearCalculationLock(scope);
+      clearCalculationLock(scope, expectedSubject);
     }
 
     if (localRec && !localRec.activated) {
@@ -1001,6 +1362,7 @@ export async function activateLicense(
       isCloud: false,
       adminRevision: localRec?.adminRevision ?? 0,
       isMaster: false,
+      subject: expectedSubject,
     });
 
     if (isLocked && restoredSnapshot) {
@@ -1008,6 +1370,7 @@ export async function activateLicense(
         success: true,
         keyHash: computedHash,
         activatedScope: scope,
+        subject: expectedSubject,
         restored: true,
         locked: true,
         isMaster: false,
@@ -1025,6 +1388,7 @@ export async function activateLicense(
       success: true,
       keyHash: computedHash,
       activatedScope: scope,
+      subject: expectedSubject,
       restored: false,
       locked: false,
       isMaster: false,
@@ -1045,11 +1409,14 @@ export async function activateLicense(
 /**
  * Проверка, зафиксирован ли расчет после нажатия «Рассчитать»
  */
-export function isCalculationLocked(scope: LicenseScope): boolean {
+export function isCalculationLocked(
+  scope: LicenseScope,
+  subject: LicenseSubject = CURRENT_APP_SUBJECT
+): boolean {
   const storage = getSafeStorage();
   if (!storage) return false;
   try {
-    const item = storage.getItem(LOCK_STORAGE_KEYS[scope]);
+    const item = storage.getItem(getLockStorageKey(scope, subject));
     if (!item) return false;
     const parsed = JSON.parse(item);
     return Boolean(parsed && parsed.locked === true);
@@ -1061,11 +1428,14 @@ export function isCalculationLocked(scope: LicenseScope): boolean {
 /**
  * Получение сохраненного снимка зафиксированного расчета
  */
-export function getLockedSnapshot<T>(scope: LicenseScope): T | null {
+export function getLockedSnapshot<T>(
+  scope: LicenseScope,
+  subject: LicenseSubject = CURRENT_APP_SUBJECT
+): T | null {
   const storage = getSafeStorage();
   if (!storage) return null;
   try {
-    const item = storage.getItem(LOCK_STORAGE_KEYS[scope]);
+    const item = storage.getItem(getLockStorageKey(scope, subject));
     if (!item) return null;
     const parsed = JSON.parse(item);
     if (!parsed || parsed.locked !== true || parsed.snapshot === undefined) return null;
@@ -1081,16 +1451,17 @@ export function getLockedSnapshot<T>(scope: LicenseScope): T | null {
 export function lockCalculation<T>(
   scope: LicenseScope,
   snapshot: T,
-  rawCipherPreview?: string
+  rawCipherPreview?: string,
+  subject: LicenseSubject = CURRENT_APP_SUBJECT
 ): void {
-  if (isMasterLicenseActive()) {
+  if (isMasterLicenseActive(subject)) {
     return;
   }
   try {
     const now = new Date().toISOString();
-    writeActiveLockStorage(scope, snapshot, now);
+    writeActiveLockStorage(scope, snapshot, now, subject);
 
-    const activeHash = getActiveKeyHash(scope);
+    const activeHash = getActiveKeyHash(scope, subject);
     if (activeHash) {
       saveKeySnapshot(activeHash, scope, snapshot, {
         locked: true,
@@ -1122,11 +1493,14 @@ export function lockCalculation<T>(
 /**
  * Снятие фиксации активной сессии расчета (НЕ трогает постоянную привязку ключа!)
  */
-export function clearCalculationLock(scope: LicenseScope): void {
+export function clearCalculationLock(
+  scope: LicenseScope,
+  subject: LicenseSubject = CURRENT_APP_SUBJECT
+): void {
   const storage = getSafeStorage();
   if (!storage) return;
   try {
-    storage.removeItem(LOCK_STORAGE_KEYS[scope]);
+    storage.removeItem(getLockStorageKey(scope, subject));
   } catch (err) {
     console.error('Ошибка сброса фиксации расчета:', err);
   }
@@ -1137,12 +1511,15 @@ export function clearCalculationLock(scope: LicenseScope): void {
  * ВАЖНО: ранее зафиксированный шифр остаётся привязанным к хешу ключа,
  * поэтому при повторном вводе того же ключа восстановится прежний шифр!
  */
-export function clearLicense(scope: LicenseScope): void {
+export function clearLicense(
+  scope: LicenseScope,
+  subject: LicenseSubject = CURRENT_APP_SUBJECT
+): void {
   const storage = getSafeStorage();
   if (!storage) return;
   try {
-    storage.removeItem(STORAGE_KEYS[scope]);
-    storage.removeItem(LOCK_STORAGE_KEYS[scope]);
+    storage.removeItem(getSessionStorageKey(scope, subject));
+    storage.removeItem(getLockStorageKey(scope, subject));
     dispatchLicenseChangeEvent();
   } catch (err) {
     console.error('Ошибка удаления ключа лицензии:', err);
@@ -1150,11 +1527,11 @@ export function clearLicense(scope: LicenseScope): void {
 }
 
 /**
- * Сброс всех лицензий текущей сессии
+ * Сброс всех лицензий текущей сессии указанного предмета
  */
-export function clearAllLicenses(): void {
-  clearLicense('cipher');
-  clearLicense('basement');
+export function clearAllLicenses(subject: LicenseSubject = CURRENT_APP_SUBJECT): void {
+  clearLicense('cipher', subject);
+  clearLicense('basement', subject);
 }
 
 export function dispatchLicenseChangeEvent(): void {
@@ -1171,12 +1548,16 @@ export function subscribeLicenseChanges(callback: () => void): () => void {
 
   const handleCustomEvent = () => callback();
   const handleStorageEvent = (e: StorageEvent) => {
-    if (
-      e.key === STORAGE_KEYS.cipher ||
-      e.key === STORAGE_KEYS.basement ||
-      e.key === LOCAL_ADMIN_LICENSES_KEY ||
-      e.key === MASTER_PAIR_STORAGE_KEY
-    ) {
+    const knownKeys = new Set<string>([
+      LOCAL_ADMIN_LICENSES_KEY,
+      MASTER_PAIR_STORAGE_KEY,
+      MASTER_KEYS_BY_SUBJECT_STORAGE_KEY,
+    ]);
+    for (const s of SUBJECT_LIST) {
+      knownKeys.add(getSessionStorageKey('cipher', s));
+      knownKeys.add(getSessionStorageKey('basement', s));
+    }
+    if (e.key && knownKeys.has(e.key)) {
       callback();
     }
   };

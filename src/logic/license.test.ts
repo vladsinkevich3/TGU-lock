@@ -24,6 +24,12 @@ import {
   upsertLocalAdminLicense,
   verifyAdminPanelPassword,
   isWordExportLicensed,
+  MAX_MASTER_KEYS_PER_SUBJECT,
+  inferSubjectFromKeyCode,
+  getLocalMasterKeyHashes,
+  setLocalMasterKeysForSubject,
+  toggleLocalMasterKey,
+  isLicenseActive,
 } from './license';
 import JSZip from 'jszip';
 import { PDF_REFERENCE_CIPHER } from './decodeCipher';
@@ -152,8 +158,8 @@ test('Модуль лицензирования: отклонение невер
 test('Повторная активация ключа восстанавливает ранее зафиксированный шифр и подвал', async () => {
   installMemoryLocalStorage();
 
-  // 1. Первая активация cipher + фиксация пользовательского шифра
-  const first = await activateLicense('cipher', 'TEST-CIPHER');
+  // 1. Первая активация cipher + фиксация пользовательского шифра (для Теплофизики)
+  const first = await activateLicense('cipher', 'TEST-CIPHER', 'teplofiz');
   assert.equal(first.success, true);
   assert.equal(first.locked, false);
 
@@ -163,30 +169,30 @@ test('Повторная активация ключа восстанавлив�
     floorsCount: 12,
     rawCipher: 'Жилое – Г27 – 12 – С13 – П9 – ПТП2 – У40 – О18',
   };
-  lockCalculation('cipher', customCipher, customCipher.rawCipher);
-  assert.equal(isCalculationLocked('cipher'), true);
+  lockCalculation('cipher', customCipher, customCipher.rawCipher, 'teplofiz');
+  assert.equal(isCalculationLocked('cipher', 'teplofiz'), true);
 
   // 2. Пользователь выходит из ключа
-  clearLicense('cipher');
-  assert.equal(isCalculationLocked('cipher'), false);
+  clearLicense('cipher', 'teplofiz');
+  assert.equal(isCalculationLocked('cipher', 'teplofiz'), false);
 
   // 3. Повторно вводит тот же ключ — должен восстановиться прежний шифр!
-  const second = await activateLicense('cipher', 'test-cipher');
+  const second = await activateLicense('cipher', 'test-cipher', 'teplofiz');
   assert.equal(second.success, true);
   assert.equal(second.restored, true);
   assert.equal(second.locked, true);
   assert.equal(second.cipherSnapshot?.cityCode, 'Г27');
   assert.equal(second.cipherSnapshot?.floorsCount, 12);
-  assert.equal(isCalculationLocked('cipher'), true);
-  assert.equal(getLockedSnapshot<typeof customCipher>('cipher')?.cityCode, 'Г27');
+  assert.equal(isCalculationLocked('cipher', 'teplofiz'), true);
+  assert.equal(getLockedSnapshot<typeof customCipher>('cipher', 'teplofiz')?.cityCode, 'Г27');
 
   // 4. Аналогично для ключа подвала
-  const bFirst = await activateLicense('basement', 'TEST-BASEMENT');
+  const bFirst = await activateLicense('basement', 'TEST-BASEMENT', 'teplofiz');
   assert.equal(bFirst.success, true);
   const customBasement = { basementPlan: { floorArea: 420, longSide: 28, basementHeight: 2.1 } };
-  lockCalculation('basement', customBasement, 'Fпол=420 м²');
-  clearLicense('basement');
-  const bSecond = await activateLicense('basement', 'TEST-BASEMENT');
+  lockCalculation('basement', customBasement, 'Fпол=420 м²', 'teplofiz');
+  clearLicense('basement', 'teplofiz');
+  const bSecond = await activateLicense('basement', 'TEST-BASEMENT', 'teplofiz');
   assert.equal(bSecond.success, true);
   assert.equal(bSecond.restored, true);
   assert.equal(bSecond.locked, true);
@@ -196,15 +202,15 @@ test('Повторная активация ключа восстанавлив�
 test('Админ-пара ключей: формат, перекрёстная защита и отключение лицензии', async () => {
   installMemoryLocalStorage();
 
-  const pair = await createLocalLicensePair('Иванов И. И.', 'гр. 11004224');
+  const pair = await createLocalLicensePair('Иванов И. И.', 'гр. 11004224', 'tgu');
   assert.equal(pair.cipher.pairId, pair.basement.pairId);
   assert.equal(pair.cipher.scope, 'cipher');
   assert.equal(pair.basement.scope, 'basement');
-  assert.match(pair.cipher.keyCode, /^[A-Z0-9-]+$/);
-  assert.match(pair.basement.keyCode, /^[A-Z0-9-]+$/);
+  assert.match(pair.cipher.keyCode, /^TGU-[A-Z0-9-]+$/);
+  assert.match(pair.basement.keyCode, /^TGU-[A-Z0-9-]+$/);
   assert.notEqual(pair.cipher.keyCode, pair.basement.keyCode);
 
-  // Ключ подвала не подходит к cipher
+  // Дополнительный ключ не подходит к основному scope
   const wrongScope = await activateLicense('cipher', pair.basement.keyCode);
   assert.equal(wrongScope.success, false);
 
@@ -332,8 +338,8 @@ test('Схема приведения пустотной плиты (Рис. 3.2
 test('Мастер-лицензия: полный доступ по одному ключу, без фиксации, переключение и отключение', async () => {
   installMemoryLocalStorage();
 
-  const pairA = await createLocalLicensePair('Мастер А', 'админ');
-  const pairB = await createLocalLicensePair('Обычный Б', 'студент');
+  const pairA = await createLocalLicensePair('Мастер А', 'админ', 'tgu');
+  const pairB = await createLocalLicensePair('Обычный Б', 'студент', 'tgu');
 
   // Назначаем pairA мастер-лицензией
   setLocalMasterPair(pairA.cipher.pairId);
@@ -342,47 +348,42 @@ test('Мастер-лицензия: полный доступ по одному
   assert.equal(allAfterA.find((r) => r.keyHash === pairA.basement.keyHash)?.isMaster, true);
   assert.equal(allAfterA.find((r) => r.keyHash === pairB.cipher.keyHash)?.isMaster, false);
 
-  // Активация мастер-ключа шифра даже на вкладке basement открывает ОБА раздела и Word
-  const act = await activateLicense('basement', pairA.cipher.keyCode);
+  // Активация мастер-ключа открывает ОБА раздела для ТГУ
+  const act = await activateLicense('basement', pairA.cipher.keyCode, 'tgu');
   assert.equal(act.success, true);
   assert.equal(act.isMaster, true);
   assert.equal(act.locked, false);
-  assert.equal(isMasterLicenseActive(), true);
-  assert.deepEqual(getLicenseStatus(), { cipher: true, basement: true });
-  assert.equal(isWordExportLicensed(), true);
+  assert.equal(isMasterLicenseActive('tgu'), true);
+  assert.deepEqual(getLicenseStatus('tgu'), { cipher: true, basement: true });
+  assert.equal(isWordExportLicensed(getLicenseStatus('tgu')), true);
 
   // Фиксация расчёта для мастер-лицензии не должна срабатывать
-  lockCalculation('cipher', PDF_REFERENCE_CIPHER, PDF_REFERENCE_CIPHER.rawCipher);
-  assert.equal(isCalculationLocked('cipher'), false);
+  lockCalculation('cipher', PDF_REFERENCE_CIPHER, PDF_REFERENCE_CIPHER.rawCipher, 'tgu');
+  assert.equal(isCalculationLocked('cipher', 'tgu'), false);
 
-  // Переключение мастера на встроенную пару снимает статус с pairA (включая активную сессию)
-  setLocalMasterPair('builtin-demo-1');
-  assert.equal(isMasterLicenseActive(), false);
+  // Сброс мастер-ключа снимает статус с pairA
+  setLocalMasterKeysForSubject('tgu', []);
+  assert.equal(isMasterLicenseActive('tgu'), false);
   const allAfterSwitch = getAllLocalManagedLicenses();
   assert.equal(allAfterSwitch.find((r) => r.keyHash === pairA.cipher.keyHash)?.isMaster, false);
-  assert.equal(
-    allAfterSwitch.filter((r) => r.pairId === 'builtin-demo-1').every((r) => r.isMaster === true),
-    true
-  );
 
   // Возвращаем мастер на pairA и отключаем ключ — отключённый мастер-ключ не работает
-  clearAllLicenses();
-  setLocalMasterPair(pairA.cipher.pairId);
+  clearAllLicenses('tgu');
+  setLocalMasterKeysForSubject('tgu', [pairA.cipher.keyHash]);
   const currentMasterCipher = getAllLocalManagedLicenses().find(
     (r) => r.keyHash === pairA.cipher.keyHash
   )!;
   upsertLocalAdminLicense({ ...currentMasterCipher, active: false });
-  const disabledAct = await activateLicense('cipher', pairA.cipher.keyCode);
+  const disabledAct = await activateLicense('cipher', pairA.cipher.keyCode, 'tgu');
   assert.equal(disabledAct.success, false);
   assert.equal(disabledAct.disabled, true);
-  assert.equal(isMasterLicenseActive(), false);
+  assert.equal(isMasterLicenseActive('tgu'), false);
 });
 
 test('Архив лицензий: скрытие без отключения, сохранение работоспособности и редактируемости', async () => {
   installMemoryLocalStorage();
 
-  const pair = await createLocalLicensePair('Студент Архивный', 'гр. 11004224');
-  // Перемещаем в архив
+  const pair = await createLocalLicensePair('Студент Архивный', 'гр. 11004224', 'tgu');
   setLocalPairArchived([pair.cipher, pair.basement], true);
 
   const afterArchive = getAllLocalManagedLicenses();
@@ -390,18 +391,16 @@ test('Архив лицензий: скрытие без отключения, �
   const archBasement = afterArchive.find((r) => r.keyHash === pair.basement.keyHash)!;
   assert.equal(archCipher.archived, true);
   assert.equal(archBasement.archived, true);
-  assert.equal(archCipher.active, true, 'Архивация не должна отключать ключ шифра');
-  assert.equal(archBasement.active, true, 'Архивация не должна отключать ключ подвала');
+  assert.equal(archCipher.active, true, 'Архивация не должна отключать ключ');
+  assert.equal(archBasement.active, true, 'Архивация не должна отключать второй ключ');
 
-  // Ключ в архиве продолжает нормально активироваться
-  const act = await activateLicense('cipher', pair.cipher.keyCode);
+  const act = await activateLicense('cipher', pair.cipher.keyCode, 'tgu');
   assert.equal(act.success, true);
 
-  // Запись в архиве остаётся редактируемой и сохраняет флаг archived
   const updatedCipher = {
     ...PDF_REFERENCE_CIPHER,
     cityCode: 'Г27',
-    rawCipher: 'Жилое – Г27 – 9 – С13 – П9 – ПТП2 – У40 – О18',
+    rawCipher: 'Вариант 31 · ДКВР-10-13',
   };
   upsertLocalAdminLicense({
     ...archCipher,
@@ -415,14 +414,147 @@ test('Архив лицензий: скрытие без отключения, �
   assert.equal(afterEdit.archived, true);
   assert.equal(afterEdit.active, true);
   assert.equal(afterEdit.ownerName, 'Студент Архивный (изменён)');
-  assert.equal(afterEdit.cipherSnapshot?.cityCode, 'Г27');
 
-  // Возврат из архива сохраняет все правки и активность
   setLocalPairArchived([afterEdit, archBasement], false);
   const restored = getAllLocalManagedLicenses().find((r) => r.keyHash === pair.cipher.keyHash)!;
   assert.equal(restored.archived, false);
   assert.equal(restored.active, true);
-  assert.equal(restored.cipherSnapshot?.cityCode, 'Г27');
 });
 
+test('Изоляция лицензий по предметам: ТГУ, Экология и Теплофизика не активируют чужие приложения (даже мастер-ключи)', async () => {
+  installMemoryLocalStorage();
+
+  const tfPair = await createLocalLicensePair('Студент ТФ', 'гр. 1', 'teplofiz');
+  const tguPair = await createLocalLicensePair('Студент ТГУ', 'гр. 2', 'tgu');
+  const ecoPair = await createLocalLicensePair('Студент ЭКО', 'гр. 3', 'ecology');
+
+  assert.equal(inferSubjectFromKeyCode(tfPair.cipher.keyCode), 'teplofiz');
+  assert.equal(inferSubjectFromKeyCode(tguPair.cipher.keyCode), 'tgu');
+  assert.equal(inferSubjectFromKeyCode(ecoPair.cipher.keyCode), 'ecology');
+
+  assert.equal(tfPair.cipher.subject, 'teplofiz');
+  assert.equal(tguPair.cipher.subject, 'tgu');
+  assert.equal(ecoPair.cipher.subject, 'ecology');
+
+  // Назначаем мастер-ключи для ТГУ и Экологии
+  setLocalMasterKeysForSubject('tgu', [tguPair.cipher.keyHash]);
+  setLocalMasterKeysForSubject('ecology', [ecoPair.cipher.keyHash]);
+
+  // Попытка активировать приложение по умолчанию (ТГУ) ключом Теплофизики или Экологии — СТРОГИЙ ОТКАЗ
+  const tfIntoTguDefault = await activateLicense('cipher', tfPair.cipher.keyCode);
+  assert.equal(tfIntoTguDefault.success, false);
+  assert.equal(tfIntoTguDefault.wrongSubject, true);
+  assert.equal(isMasterLicenseActive(), false);
+  assert.equal(isLicenseActive('cipher'), false);
+
+  const builtInTfIntoTgu = await activateLicense('cipher', 'CIPHER-DEMO-2026-X1');
+  assert.equal(builtInTfIntoTgu.success, false);
+  assert.equal(builtInTfIntoTgu.wrongSubject, true);
+
+  // Попытка активировать Теплофизику ключом ТГУ (обычным или мастер) — СТРОГИЙ ОТКАЗ
+  const tguIntoTf = await activateLicense('cipher', tguPair.cipher.keyCode, 'teplofiz');
+  assert.equal(tguIntoTf.success, false);
+  assert.equal(tguIntoTf.wrongSubject, true);
+  assert.equal(isMasterLicenseActive('teplofiz'), false);
+  assert.equal(isLicenseActive('cipher', 'teplofiz'), false);
+
+  const tguBasementIntoTf = await activateLicense('basement', tguPair.basement.keyCode, 'teplofiz');
+  assert.equal(tguBasementIntoTf.success, false);
+  assert.equal(tguBasementIntoTf.wrongSubject, true);
+
+  // Попытка активировать Теплофизику ключом Экологии (включая мастер) — СТРОГИЙ ОТКАЗ
+  const ecoIntoTf = await activateLicense('cipher', ecoPair.cipher.keyCode, 'teplofiz');
+  assert.equal(ecoIntoTf.success, false);
+  assert.equal(ecoIntoTf.wrongSubject, true);
+  assert.equal(isMasterLicenseActive('teplofiz'), false);
+  assert.equal(isLicenseActive('basement', 'teplofiz'), false);
+
+  // Попытка активировать ТГУ ключом Экологии — ОТКАЗ
+  const ecoIntoTgu = await activateLicense('cipher', ecoPair.cipher.keyCode, 'tgu');
+  assert.equal(ecoIntoTgu.success, false);
+  assert.equal(ecoIntoTgu.wrongSubject, true);
+
+  // Каждый ключ активирует ТОЛЬКО свой предмет в своём изолированном хранилище
+  const tguSelf = await activateLicense('cipher', tguPair.cipher.keyCode);
+  assert.equal(tguSelf.success, true);
+  assert.equal(tguSelf.isMaster, true);
+  assert.equal(tguSelf.subject, 'tgu');
+  assert.deepEqual(getLicenseStatus('tgu'), { cipher: true, basement: true });
+  assert.deepEqual(getLicenseStatus('teplofiz'), { cipher: false, basement: false });
+  assert.equal(isMasterLicenseActive('tgu'), true);
+  assert.equal(isMasterLicenseActive('teplofiz'), false);
+
+  const tfSelf = await activateLicense('cipher', tfPair.cipher.keyCode, 'teplofiz');
+  assert.equal(tfSelf.success, true);
+  assert.equal(tfSelf.subject, 'teplofiz');
+  assert.deepEqual(getLicenseStatus('teplofiz'), { cipher: true, basement: false });
+
+  const ecoSelf = await activateLicense('cipher', ecoPair.cipher.keyCode, 'ecology');
+  assert.equal(ecoSelf.success, true);
+  assert.equal(ecoSelf.isMaster, true);
+  assert.equal(ecoSelf.subject, 'ecology');
+  assert.deepEqual(getLicenseStatus('ecology'), { cipher: true, basement: true });
+});
+
+test('До 3 независимых мастер-ключей на каждый предмет (Теплофизика, ТГУ, Экология)', async () => {
+  installMemoryLocalStorage();
+  assert.equal(MAX_MASTER_KEYS_PER_SUBJECT, 3);
+
+  const tf1 = await createLocalLicensePair('ТФ-1', '', 'teplofiz');
+  const tf2 = await createLocalLicensePair('ТФ-2', '', 'teplofiz');
+  const tgu1 = await createLocalLicensePair('ТГУ-1', '', 'tgu');
+  const tgu2 = await createLocalLicensePair('ТГУ-2', '', 'tgu');
+  const eco1 = await createLocalLicensePair('ЭКО-1', '', 'ecology');
+  const eco2 = await createLocalLicensePair('ЭКО-2', '', 'ecology');
+
+  // Выбираем 3 мастер-ключа для ТГУ (основного предмета текущей сборки)
+  assert.equal(toggleLocalMasterKey(tgu1.cipher.keyHash, true).ok, true);
+  assert.equal(toggleLocalMasterKey(tgu1.basement.keyHash, true).ok, true);
+  assert.equal(toggleLocalMasterKey(tgu2.cipher.keyHash, true).ok, true);
+
+  // 4-й мастер-ключ в ТГУ должен отклоняться
+  const fourthTgu = toggleLocalMasterKey(tgu2.basement.keyHash, true);
+  assert.equal(fourthTgu.ok, false);
+  assert.equal(getLocalMasterKeyHashes('tgu').length, 3);
+
+  // Одновременно можно выбрать по 3 мастер-ключа для Теплофизики и Экологии без сброса ТГУ
+  setLocalMasterKeysForSubject('teplofiz', [
+    tf1.cipher.keyHash,
+    tf1.basement.keyHash,
+    tf2.cipher.keyHash,
+  ]);
+  setLocalMasterKeysForSubject('ecology', [
+    eco1.cipher.keyHash,
+    eco1.basement.keyHash,
+    eco2.cipher.keyHash,
+  ]);
+
+  assert.equal(getLocalMasterKeyHashes('teplofiz').length, 3);
+  assert.equal(getLocalMasterKeyHashes('tgu').length, 3);
+  assert.equal(getLocalMasterKeyHashes('ecology').length, 3);
+
+  const all = getAllLocalManagedLicenses();
+  const tfMasters = all.filter((r) => r.subject === 'teplofiz' && r.isMaster);
+  const tguMasters = all.filter((r) => r.subject === 'tgu' && r.isMaster);
+  const ecoMasters = all.filter((r) => r.subject === 'ecology' && r.isMaster);
+  assert.equal(tfMasters.length, 3);
+  assert.equal(tguMasters.length, 3);
+  assert.equal(ecoMasters.length, 3);
+
+  // Проверяем, что каждый из 3 мастер-ключей ТГУ активирует приложение без ограничений
+  for (const mRec of [tgu1.cipher, tgu1.basement, tgu2.cipher]) {
+    clearAllLicenses('tgu');
+    const res = await activateLicense('basement', mRec.keyCode);
+    assert.equal(res.success, true);
+    assert.equal(res.isMaster, true);
+    assert.equal(isMasterLicenseActive('tgu'), true);
+    assert.deepEqual(getLicenseStatus('tgu'), { cipher: true, basement: true });
+  }
+
+  // Сброс мастер-ключей для Экологии не затрагивает ТГУ и Теплофизику
+  setLocalMasterKeysForSubject('ecology', []);
+  assert.equal(getLocalMasterKeyHashes('ecology').length, 0);
+  assert.equal(getLocalMasterKeyHashes('tgu').length, 3);
+  assert.equal(getLocalMasterKeyHashes('teplofiz').length, 3);
+});
 

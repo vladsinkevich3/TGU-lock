@@ -24,9 +24,12 @@ import {
 } from 'lucide-react';
 import {
   ActivationResult,
+  CURRENT_APP_SUBJECT,
   LicenseScope,
   LicenseStatus,
+  LicenseSubject,
   SCOPES_INFO,
+  SUBJECTS_INFO,
   clearAllLicenses,
   clearLicense,
   getLicenseStatus,
@@ -37,6 +40,7 @@ import { activateLicenseWithCloud } from '../logic/firebaseLicense';
 
 interface LicenseModalProps {
   isOpen: boolean;
+  subject?: LicenseSubject;
   initialScope?: LicenseScope;
   onClose: () => void;
   onSuccess?: (scope: LicenseScope, result: ActivationResult) => void;
@@ -44,13 +48,16 @@ interface LicenseModalProps {
 
 export const LicenseModal: React.FC<LicenseModalProps> = ({
   isOpen,
+  subject = CURRENT_APP_SUBJECT,
   initialScope = 'cipher',
   onClose,
   onSuccess,
 }) => {
   const [activeScope, setActiveScope] = useState<LicenseScope>(initialScope);
-  const [licenseStatus, setLicenseStatus] = useState<LicenseStatus>(() => getLicenseStatus());
-  const [isMaster, setIsMaster] = useState<boolean>(() => isMasterLicenseActive());
+  const [licenseStatus, setLicenseStatus] = useState<LicenseStatus>(() =>
+    getLicenseStatus(subject)
+  );
+  const [isMaster, setIsMaster] = useState<boolean>(() => isMasterLicenseActive(subject));
   const [keyInput, setKeyInput] = useState('');
   const [showKey, setShowKey] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -58,40 +65,47 @@ export const LicenseModal: React.FC<LicenseModalProps> = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
+  const subjectInfo = SUBJECTS_INFO[subject];
+
   // Синхронизация статусов лицензий
   useEffect(() => {
-    setLicenseStatus(getLicenseStatus());
-    setIsMaster(isMasterLicenseActive());
+    setLicenseStatus(getLicenseStatus(subject));
+    setIsMaster(isMasterLicenseActive(subject));
     const unsubscribe = subscribeLicenseChanges(() => {
-      setLicenseStatus(getLicenseStatus());
-      setIsMaster(isMasterLicenseActive());
+      setLicenseStatus(getLicenseStatus(subject));
+      setIsMaster(isMasterLicenseActive(subject));
     });
     return unsubscribe;
-  }, []);
+  }, [subject]);
 
-  // Сброс состояния при открытии или смене таба
+  // Сброс состояния только при открытии модалки
   useEffect(() => {
-    if (isOpen) {
-      setActiveScope(initialScope);
-      setKeyInput('');
-      setErrorMessage(null);
-      setSuccessMessage(null);
-      const timer = window.setTimeout(() => {
-        inputRef.current?.focus();
-      }, 50);
+    if (!isOpen) return;
+    setActiveScope(initialScope);
+    setKeyInput('');
+    setErrorMessage(null);
+    setSuccessMessage(null);
+    const timer = window.setTimeout(() => {
+      inputRef.current?.focus();
+    }, 50);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [isOpen, initialScope]);
 
-      const handleKeyDown = (e: KeyboardEvent) => {
-        if (e.key === 'Escape' && !isSubmitting) {
-          onClose();
-        }
-      };
-      window.addEventListener('keydown', handleKeyDown);
-      return () => {
-        window.clearTimeout(timer);
-        window.removeEventListener('keydown', handleKeyDown);
-      };
-    }
-  }, [isOpen, initialScope, isSubmitting, onClose]);
+  // Обработчик Escape без сброса сообщений результата
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isSubmitting) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isOpen, isSubmitting, onClose]);
 
   useEffect(() => {
     setKeyInput('');
@@ -119,11 +133,11 @@ export const LicenseModal: React.FC<LicenseModalProps> = ({
 
     setIsSubmitting(true);
     try {
-      const res = await activateLicenseWithCloud(activeScope, keyInput);
+      const res = await activateLicenseWithCloud(activeScope, keyInput, subject);
       if (res.success) {
         setSuccessMessage(res.message);
         setKeyInput('');
-        setLicenseStatus(getLicenseStatus());
+        setLicenseStatus(getLicenseStatus(subject));
         if (onSuccess) {
           onSuccess(activeScope, res);
         }
@@ -140,15 +154,15 @@ export const LicenseModal: React.FC<LicenseModalProps> = ({
 
   const handleResetCurrent = () => {
     if (isMaster) {
-      clearAllLicenses();
-      setLicenseStatus(getLicenseStatus());
-      setIsMaster(isMasterLicenseActive());
+      clearAllLicenses(subject);
+      setLicenseStatus(getLicenseStatus(subject));
+      setIsMaster(isMasterLicenseActive(subject));
       setSuccessMessage('Вы вышли из мастер-лицензии. Ограничения обычного режима восстановлены.');
       setErrorMessage(null);
       return;
     }
-    clearLicense(activeScope);
-    setLicenseStatus(getLicenseStatus());
+    clearLicense(activeScope, subject);
+    setLicenseStatus(getLicenseStatus(subject));
     setSuccessMessage(
       `Вы вышли из ключа «${currentScopeInfo.title}». Ранее зафиксированный расчёт остался привязан к этому ключу и восстановится при повторном вводе.`
     );
@@ -182,10 +196,14 @@ export const LicenseModal: React.FC<LicenseModalProps> = ({
             </div>
             <div>
               <h2 id="license-modal-title" className="text-sm sm:text-base font-bold text-white leading-tight">
-                Управление доступом и лицензиями
+                Управление доступом ({subjectInfo.label})
               </h2>
               <p className="text-xs text-slate-400 mt-0.5">
-                Автономная система доступа (2 независимых ключа)
+                {subject === 'tgu'
+                  ? 'Только ключи «ТГУ» (ключи Теплофизики и Экологии не подходят)'
+                  : subject === 'ecology'
+                  ? 'Только ключи «Экология» (ключи Теплофизики и ТГУ не подходят)'
+                  : 'Только ключи «Теплофизика» (ключи ТГУ и Экологии не подходят)'}
               </p>
             </div>
           </div>
@@ -201,44 +219,44 @@ export const LicenseModal: React.FC<LicenseModalProps> = ({
           </button>
         </div>
 
-        {/* Табы выбора области доступа */}
-        <div className="flex border-b border-slate-800 bg-slate-950/50 p-1.5 gap-1.5">
-          <button
-            type="button"
-            onClick={() => setActiveScope('cipher')}
-            className={`flex-1 flex items-center justify-center gap-2 py-2 px-3 rounded-xl text-xs font-semibold transition cursor-pointer ${
-              activeScope === 'cipher'
-                ? 'bg-blue-600 text-white shadow-sm'
-                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
-            }`}
-          >
-            <Building className="w-3.5 h-3.5 shrink-0" />
-            <span>1. Расчет по шифру</span>
-            {licenseStatus.cipher ? (
-              <span className="w-2 h-2 rounded-full bg-emerald-400" title="Активно" />
-            ) : (
-              <span className="w-2 h-2 rounded-full bg-amber-400" title="Демо" />
-            )}
-          </button>
+          {/* Табы выбора области доступа ТГУ */}
+          <div className="flex border-b border-slate-800 bg-slate-950/50 p-1.5 gap-1.5">
+            <button
+              type="button"
+              onClick={() => setActiveScope('cipher')}
+              className={`flex-1 flex items-center justify-center gap-2 py-2 px-3 rounded-xl text-xs font-semibold transition cursor-pointer ${
+                activeScope === 'cipher'
+                  ? 'bg-orange-600 text-white shadow-sm'
+                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
+              }`}
+            >
+              <Building className="w-3.5 h-3.5 shrink-0" />
+              <span>1. Основной расчёт ТГУ</span>
+              {licenseStatus.cipher ? (
+                <span className="w-2 h-2 rounded-full bg-emerald-400" title="Активно" />
+              ) : (
+                <span className="w-2 h-2 rounded-full bg-amber-400" title="Демо" />
+              )}
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setActiveScope('basement')}
-            className={`flex-1 flex items-center justify-center gap-2 py-2 px-3 rounded-xl text-xs font-semibold transition cursor-pointer ${
-              activeScope === 'basement'
-                ? 'bg-blue-600 text-white shadow-sm'
-                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
-            }`}
-          >
-            <Layers className="w-3.5 h-3.5 shrink-0" />
-            <span>2. Расчет подвала</span>
-            {licenseStatus.basement ? (
-              <span className="w-2 h-2 rounded-full bg-emerald-400" title="Активно" />
-            ) : (
-              <span className="w-2 h-2 rounded-full bg-rose-400" title="Закрыто" />
-            )}
-          </button>
-        </div>
+            <button
+              type="button"
+              onClick={() => setActiveScope('basement')}
+              className={`flex-1 flex items-center justify-center gap-2 py-2 px-3 rounded-xl text-xs font-semibold transition cursor-pointer ${
+                activeScope === 'basement'
+                  ? 'bg-orange-600 text-white shadow-sm'
+                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5 shrink-0" />
+              <span>2. Хвостовые / ВПУ</span>
+              {licenseStatus.basement ? (
+                <span className="w-2 h-2 rounded-full bg-emerald-400" title="Активно" />
+              ) : (
+                <span className="w-2 h-2 rounded-full bg-rose-400" title="Закрыто" />
+              )}
+            </button>
+          </div>
 
         {/* Контент модалки со скроллом при необходимости */}
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
@@ -264,24 +282,24 @@ export const LicenseModal: React.FC<LicenseModalProps> = ({
             <div className="space-y-1">
               <div className="font-bold text-sm">
                 {isMaster
-                  ? 'Мастер-лицензия активна (без ограничений)'
+                  ? 'Мастер-лицензия ТГУ активна (без ограничений)'
                   : isCurrentActive
                   ? `Лицензия активна: ${currentScopeInfo.title}`
                   : activeScope === 'basement'
-                  ? `Раздел подвала заблокирован`
-                  : `Режим примера (демо)`}
+                  ? 'Раздел хвостовых поверхностей / ВПУ закрыт'
+                  : 'Демо-режим (Вариант 31 · ДКВР-10-13)'}
               </div>
               <p className="text-[11px] opacity-90 leading-relaxed">
                 {isMaster
-                  ? 'Открыты оба раздела (Шифр и Подвал), послойный состав конструкций, экспорт Word и Excel без паролей и без фиксации после расчёта.'
+                  ? 'Открыты все 47 вариантов топлива (00–46), каталог котлов, экономайзер ВТИ, ТДМ, ВПУ и печать отчёта без ограничений.'
                   : isCurrentActive
-                  ? 'Лицензия активна. При повторном вводе ключа ранее зафиксированный шифр/расчёт восстанавливается автоматически.'
+                  ? 'Лицензия активна. При повторном вводе ключа доступ и настройки восстанавливаются автоматически.'
                   : currentScopeInfo.description}
               </p>
             </div>
           </div>
 
-          {/* Статус доступа к отчёту Word (.docx) */}
+          {/* Статус полного комплекта ключей ТГУ */}
           <div
             className={`flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl border text-[11px] ${
               isMaster
@@ -298,15 +316,9 @@ export const LicenseModal: React.FC<LicenseModalProps> = ({
                 <Lock className="w-3.5 h-3.5 text-slate-500 shrink-0" />
               )}
               <span>
-                {isMaster ? (
-                  <>
-                    Экспорт <b>Word (.docx)</b>, <b>Excel (.xlsx)</b> и <b>слои</b>:
-                  </>
-                ) : (
-                  <>
-                    Экспорт пояснительной записки <b>Word (.docx)</b>:
-                  </>
-                )}
+                {isMaster
+                  ? 'Полный доступ ТГУ (все разделы, отчёт и формулы):'
+                  : 'Полный курсовой отчёт и сохранение проектов ТГУ:'}
               </span>
             </span>
             <span
@@ -321,8 +333,10 @@ export const LicenseModal: React.FC<LicenseModalProps> = ({
               {isMaster
                 ? 'ОТКРЫТО (мастер)'
                 : licenseStatus.cipher && licenseStatus.basement
-                ? 'ОТКРЫТ (оба ключа)'
-                : 'Нужны оба ключа'}
+                ? 'ОТКРЫТО (оба ключа)'
+                : licenseStatus.cipher || licenseStatus.basement
+                ? '1 из 2 ключей'
+                : 'Нужен ключ ТГУ'}
             </span>
           </div>
 
@@ -363,7 +377,11 @@ export const LicenseModal: React.FC<LicenseModalProps> = ({
                   }}
                   autoComplete="off"
                   placeholder={
-                    activeScope === 'cipher'
+                    subject === 'tgu'
+                      ? activeScope === 'cipher'
+                        ? 'Например: TGU-CIPH-XXXX-XXXX-XXXX'
+                        : 'Например: TGU-BASE-XXXX-XXXX-XXXX'
+                      : activeScope === 'cipher'
                       ? 'Например: CIPHER-DEMO-2026-X1'
                       : 'Например: BASEMENT-DEMO-2026-B1'
                   }

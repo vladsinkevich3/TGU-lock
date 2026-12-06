@@ -15,9 +15,9 @@ export default defineConfig(() => {
         includeAssets: ['favicon.ico', 'apple-touch-icon.png', 'icon.svg'],
         manifest: {
           id: '/',
-          name: 'Теплофизика-Калькулятор (БНТУ)',
-          short_name: 'Теплофизика',
-          description: 'Автоматизированный расчет курсовой работы по строительной теплофизике по нормативам РБ с полной автономной работой без интернета.',
+          name: 'ТГУ-Калькулятор (БНТУ)',
+          short_name: 'ТГУ-Калькулятор',
+          description: 'Автоматизированный расчёт курсового проекта по теплогенерирующим установкам (БНТУ) с автономной работой без интернета.',
           theme_color: '#0f172a',
           background_color: '#0f172a',
           display: 'standalone',

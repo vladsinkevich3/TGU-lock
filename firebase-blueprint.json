@@ -56,6 +56,11 @@
           "description": "License access scope.",
           "enum": ["cipher", "basement"]
         },
+        "subject": {
+          "type": "string",
+          "description": "Target application/discipline for which this license is valid (teplofiz, tgu, or ecology).",
+          "enum": ["teplofiz", "tgu", "ecology"]
+        },
         "pairId": {
           "type": "string",
           "description": "Identifier grouping a user's paired cipher and basement licenses.",
@@ -120,6 +125,11 @@
           "type": "string",
           "description": "License access scope.",
           "enum": ["cipher", "basement"]
+        },
+        "subject": {
+          "type": "string",
+          "description": "Target application/discipline for which this license is valid (teplofiz, tgu, or ecology).",
+          "enum": ["teplofiz", "tgu", "ecology"]
         },
         "pairId": {
           "type": "string",

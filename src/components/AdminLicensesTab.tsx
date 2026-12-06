@@ -56,12 +56,18 @@ import {
 import {
   ManagedLicenseRecord,
   LicenseScope,
+  LicenseSubject,
+  CURRENT_APP_SUBJECT,
+  MAX_MASTER_KEYS_PER_SUBJECT,
+  SUBJECT_LIST,
+  SUBJECTS_INFO,
   verifyAdminPanelPassword,
   getAllLocalManagedLicenses,
   createLocalLicensePair,
   upsertLocalAdminLicense,
   deleteLocalAdminLicense,
-  setLocalMasterPair,
+  setLocalMasterKeysForSubject,
+  toggleLocalMasterKey,
   setLocalPairArchived,
   formatBasementPreview,
   subscribeLicenseChanges,
@@ -72,7 +78,8 @@ import {
   seedBuiltInLicensesCloud,
   setLicensesActiveCloud,
   setLicensesArchivedCloud,
-  setMasterPairCloud,
+  setMasterKeysForSubjectCloud,
+  toggleMasterKeyCloud,
   updateLicenseOwnerCloud,
   updateLicenseParamsCloud,
   deleteLicensesCloud,
@@ -130,14 +137,27 @@ interface AdminLicensesTabProps {
 
 interface LicensePairGroup {
   pairId: string;
+  subject: LicenseSubject;
   ownerName: string;
   notes: string;
   isBuiltIn: boolean;
   isMaster: boolean;
+  masterCount: number;
   archived: boolean;
   createdAt: string | null;
   cipher?: ManagedLicenseRecord;
   basement?: ManagedLicenseRecord;
+}
+
+function getSubjectBadgeClasses(subject: LicenseSubject): string {
+  switch (subject) {
+    case 'tgu':
+      return 'bg-orange-500/15 text-orange-300 border-orange-500/40';
+    case 'ecology':
+      return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40';
+    default:
+      return 'bg-sky-500/15 text-sky-300 border-sky-500/40';
+  }
 }
 
 function mergeBasementIntoOverrides(
@@ -205,11 +225,13 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
   const [isLoadingCloud, setIsLoadingCloud] = useState(false);
 
   // Create pair form
+  const [newPairSubject, setNewPairSubject] = useState<LicenseSubject>(CURRENT_APP_SUBJECT);
   const [newOwnerName, setNewOwnerName] = useState('');
   const [newOwnerNotes, setNewOwnerNotes] = useState('');
   const [isCreating, setIsCreating] = useState(false);
   const [lastCreatedPair, setLastCreatedPair] = useState<{
     ownerName: string;
+    subject: LicenseSubject;
     cipherCode: string;
     basementCode: string;
     mode: 'cloud' | 'local';
@@ -218,6 +240,7 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
   // Search / filter / UI state
   const [searchQuery, setSearchQuery] = useState('');
   const [archiveView, setArchiveView] = useState<'main' | 'archive'>('main');
+  const [subjectFilter, setSubjectFilter] = useState<'all' | LicenseSubject>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'disabled' | 'locked'>('all');
   const [revealedKeys, setRevealedKeys] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -382,26 +405,29 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
     if (!cleanName) return;
     setIsCreating(true);
     setCloudError(null);
+    const subjLabel = SUBJECTS_INFO[newPairSubject].label;
     try {
       if (isCloudAdmin) {
-        const res = await createLicensePairCloud(cleanName, newOwnerNotes);
+        const res = await createLicensePairCloud(cleanName, newOwnerNotes, newPairSubject);
         setLastCreatedPair({
           ownerName: cleanName,
+          subject: newPairSubject,
           cipherCode: res.cipherCode,
           basementCode: res.basementCode,
           mode: 'cloud',
         });
-        notify(`Созданы 2 облачные лицензии для «${cleanName}»!`);
+        notify(`Созданы 2 облачные лицензии (${subjLabel}) для «${cleanName}»!`);
       } else {
-        const res = await createLocalLicensePair(cleanName, newOwnerNotes);
+        const res = await createLocalLicensePair(cleanName, newOwnerNotes, newPairSubject);
         setLastCreatedPair({
           ownerName: cleanName,
+          subject: newPairSubject,
           cipherCode: res.cipher.keyCode,
           basementCode: res.basement.keyCode,
           mode: 'local',
         });
         setLocalLicenses(getAllLocalManagedLicenses());
-        notify(`Созданы 2 локальные лицензии для «${cleanName}».`);
+        notify(`Созданы 2 локальные лицензии (${subjLabel}) для «${cleanName}».`);
       }
       setNewOwnerName('');
       setNewOwnerNotes('');
@@ -511,30 +537,61 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
     }
   };
 
-  const handleSetMasterPair = async (targetPairId: string | null, ownerLabel?: string) => {
+  const handleSetMasterKeysForSubject = async (
+    subject: LicenseSubject,
+    targetHashes: string[]
+  ) => {
     setIsUpdatingMaster(true);
-    setBusyHash(targetPairId || 'master-clear');
+    setBusyHash(`master-${subject}`);
     setCloudError(null);
+    const subjLabel = SUBJECTS_INFO[subject].label;
     try {
       if (isCloudAdmin) {
-        await setMasterPairCloud(records, targetPairId);
+        await setMasterKeysForSubjectCloud(records, subject, targetHashes);
       } else {
-        setLocalMasterPair(targetPairId);
+        setLocalMasterKeysForSubject(subject, targetHashes);
         setLocalLicenses(getAllLocalManagedLicenses());
       }
-      if (targetPairId) {
-        const label =
-          ownerLabel ||
-          records.find((r) => r.pairId === targetPairId)?.ownerName ||
-          targetPairId;
-        notify(
-          `Мастер-лицензия назначена: «${label}» (полный доступ без ограничений и паролей).`
-        );
-      } else {
-        notify('Статус мастер-лицензии снят.');
-      }
+      notify(
+        targetHashes.length > 0
+          ? `Обновлены мастер-ключи для «${subjLabel}» (${targetHashes.length}/${MAX_MASTER_KEYS_PER_SUBJECT}).`
+          : `Все мастер-ключи для «${subjLabel}» сняты.`
+      );
     } catch (err) {
-      setCloudError(err instanceof Error ? err.message : 'Ошибка назначения мастер-лицензии.');
+      setCloudError(err instanceof Error ? err.message : 'Ошибка обновления мастер-ключей.');
+    } finally {
+      setIsUpdatingMaster(false);
+      setBusyHash(null);
+    }
+  };
+
+  const handleToggleMasterKey = async (rec: ManagedLicenseRecord) => {
+    setIsUpdatingMaster(true);
+    setBusyHash(rec.keyHash);
+    setCloudError(null);
+    const makeMaster = !rec.isMaster;
+    try {
+      if (isCloudAdmin) {
+        await toggleMasterKeyCloud(records, rec.keyHash, makeMaster);
+      } else {
+        const res = toggleLocalMasterKey(rec.keyHash, makeMaster);
+        if (!res.ok) {
+          setCloudError(res.message || 'Достигнут лимит мастер-ключей (3 на предмет).');
+          notify(res.message || 'Достигнут лимит мастер-ключей (3 на предмет).');
+          return;
+        }
+        setLocalLicenses(getAllLocalManagedLicenses());
+      }
+      const subjLabel = SUBJECTS_INFO[rec.subject].label;
+      notify(
+        makeMaster
+          ? `Ключ «${rec.ownerName}» назначен мастер-ключом для «${subjLabel}».`
+          : `Статус мастер-ключа снят с «${rec.ownerName}» (${subjLabel}).`
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Ошибка назначения мастер-ключа.';
+      setCloudError(msg);
+      notify(msg);
     } finally {
       setIsUpdatingMaster(false);
       setBusyHash(null);
@@ -694,7 +751,7 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
     }
   };
 
-  // Группировка всех лицензий по pairId (включая архив — для селектора мастер-лицензии и счётчиков)
+  // Группировка всех лицензий по pairId (включая архив — для селекторов мастер-ключей и счётчиков)
   const allPairGroups = useMemo<LicensePairGroup[]>(() => {
     const map = new Map<string, LicensePairGroup>();
     for (const r of records) {
@@ -703,14 +760,18 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
       if (!grp) {
         grp = {
           pairId: pid,
+          subject: r.subject || CURRENT_APP_SUBJECT,
           ownerName: r.ownerName || 'Без имени',
           notes: r.notes || '',
           isBuiltIn: Boolean(r.isBuiltIn),
           isMaster: Boolean(r.isMaster),
+          masterCount: r.isMaster ? 1 : 0,
           archived: Boolean(r.archived),
           createdAt: r.createdAt ?? null,
         };
         map.set(pid, grp);
+      } else if (r.isMaster) {
+        grp.masterCount += 1;
       }
       if (r.scope === 'cipher') grp.cipher = r;
       else grp.basement = r;
@@ -729,27 +790,68 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
     });
   }, [records]);
 
-  const masterGroup = useMemo(
-    () => allPairGroups.find((g) => g.isMaster) ?? null,
-    [allPairGroups]
-  );
+  const keysBySubject = useMemo<Record<LicenseSubject, ManagedLicenseRecord[]>>(() => {
+    const bySubj: Record<LicenseSubject, ManagedLicenseRecord[]> = {
+      teplofiz: [],
+      tgu: [],
+      ecology: [],
+    };
+    for (const r of records) {
+      const subj = r.subject || CURRENT_APP_SUBJECT;
+      bySubj[subj].push(r);
+    }
+    for (const subj of SUBJECT_LIST) {
+      bySubj[subj].sort((a, b) => {
+        if (Boolean(a.isMaster) !== Boolean(b.isMaster)) return a.isMaster ? -1 : 1;
+        if (Boolean(a.archived) !== Boolean(b.archived)) return a.archived ? 1 : -1;
+        if (Boolean(a.isBuiltIn) !== Boolean(b.isBuiltIn)) return a.isBuiltIn ? 1 : -1;
+        const nameCmp = (a.ownerName || '').localeCompare(b.ownerName || '', 'ru');
+        if (nameCmp !== 0) return nameCmp;
+        return a.scope === 'cipher' ? -1 : 1;
+      });
+    }
+    return bySubj;
+  }, [records]);
+
+  const masterKeysBySubject = useMemo<Record<LicenseSubject, ManagedLicenseRecord[]>>(() => {
+    return {
+      teplofiz: keysBySubject.teplofiz
+        .filter((r) => r.isMaster)
+        .slice(0, MAX_MASTER_KEYS_PER_SUBJECT),
+      tgu: keysBySubject.tgu
+        .filter((r) => r.isMaster)
+        .slice(0, MAX_MASTER_KEYS_PER_SUBJECT),
+      ecology: keysBySubject.ecology
+        .filter((r) => r.isMaster)
+        .slice(0, MAX_MASTER_KEYS_PER_SUBJECT),
+    };
+  }, [keysBySubject]);
 
   const pairCounts = useMemo(() => {
     let main = 0;
     let archived = 0;
+    const bySubject: Record<LicenseSubject, number> = {
+      teplofiz: 0,
+      tgu: 0,
+      ecology: 0,
+    };
     for (const g of allPairGroups) {
       if (g.archived) archived++;
       else main++;
+      if ((archiveView === 'main' && !g.archived) || (archiveView === 'archive' && g.archived)) {
+        bySubject[g.subject] += 1;
+      }
     }
-    return { main, archived };
-  }, [allPairGroups]);
+    return { main, archived, bySubject };
+  }, [allPairGroups, archiveView]);
 
-  // Отфильтрованный список пар (разделённый на Основные и Архив)
+  // Отфильтрованный список пар (разделённый на Основные/Архив и по предметам)
   const pairGroups = useMemo<LicensePairGroup[]>(() => {
     const q = searchQuery.trim().toLowerCase();
     return allPairGroups.filter((g) => {
       if (archiveView === 'main' && g.archived) return false;
       if (archiveView === 'archive' && !g.archived) return false;
+      if (subjectFilter !== 'all' && g.subject !== subjectFilter) return false;
       const items = [g.cipher, g.basement].filter(Boolean) as ManagedLicenseRecord[];
       if (statusFilter === 'active' && !items.some((i) => i.active)) return false;
       if (statusFilter === 'disabled' && !items.some((i) => !i.active)) return false;
@@ -758,6 +860,7 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
       return (
         g.ownerName.toLowerCase().includes(q) ||
         g.notes.toLowerCase().includes(q) ||
+        SUBJECTS_INFO[g.subject].label.toLowerCase().includes(q) ||
         items.some(
           (i) =>
             i.keyCode.toLowerCase().includes(q) ||
@@ -765,7 +868,7 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
         )
       );
     });
-  }, [allPairGroups, archiveView, searchQuery, statusFilter]);
+  }, [allPairGroups, archiveView, subjectFilter, searchQuery, statusFilter]);
 
   const stats = useMemo(() => {
     const total = records.length;
@@ -913,7 +1016,7 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
               </span>
             </div>
             <p className="text-xs text-slate-400 mt-0.5">
-              Создание пар ключей (Шифр + Подвал), контроль активации, отключение и живое редактирование параметров расчёта пользователей.
+              Создание пар ключей (ТГУ, Экология, Теплофизика), до 3 мастер-ключей на предмет и управление доступом.
             </p>
           </div>
         </div>
@@ -1167,138 +1270,193 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
         </button>
       </div>
 
-      {/* Выбор мастер-лицензии (без каких-либо ограничений) */}
+      {/* Выбор мастер-лицензий (до 3 на каждый предмет, без пересечения между приложениями) */}
       <div
         data-testid="admin-master-license-card"
-        className={`rounded-2xl p-4 sm:p-5 border space-y-3 transition ${
-          masterGroup
-            ? 'bg-amber-950/25 border-amber-500/50'
-            : 'bg-slate-900 border-slate-800'
-        }`}
+        className="rounded-2xl p-4 sm:p-5 border border-amber-500/40 bg-slate-900 space-y-4 transition"
       >
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-          <div className="flex items-start gap-2.5 min-w-0">
-            <div
-              className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border ${
-                masterGroup
-                  ? 'bg-amber-500/20 border-amber-400/50 text-amber-300'
-                  : 'bg-slate-800 border-slate-700 text-slate-400'
-              }`}
-            >
-              <Crown className="w-4 h-4" />
-            </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className="text-sm font-bold text-white">
-                  Мастер-лицензия (без ограничений)
-                </span>
-                {masterGroup ? (
-                  <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-amber-500/20 text-amber-200 border border-amber-400/40">
-                    АКТИВНА: {masterGroup.ownerName}
-                  </span>
-                ) : (
-                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700">
-                    Не выбрана
-                  </span>
-                )}
-              </div>
-              <p className="text-xs text-slate-400 mt-0.5">
-                Любой из ключей выбранной пары открывает Шифр, Подвал, тип здания, послойный состав, Word и Excel без паролей и без фиксации после расчёта.
-              </p>
-            </div>
+        <div className="flex items-start gap-2.5 min-w-0">
+          <div className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border bg-amber-500/20 border-amber-400/50 text-amber-300">
+            <Crown className="w-4 h-4" />
           </div>
-
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <select
-              value={masterGroup?.pairId ?? ''}
-              disabled={isUpdatingMaster || allPairGroups.length === 0}
-              onChange={(e) => {
-                const val = e.target.value || null;
-                const grp = allPairGroups.find((g) => g.pairId === val);
-                void handleSetMasterPair(val, grp?.ownerName);
-              }}
-              data-testid="admin-master-select"
-              aria-label="Выбрать мастер-лицензию"
-              className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:ring-2 focus:ring-amber-500 min-w-[220px] max-w-full cursor-pointer disabled:opacity-50"
-            >
-              <option value="">— Мастер-лицензия не выбрана —</option>
-              {allPairGroups.map((g) => {
-                const tags: string[] = [];
-                if (g.notes) tags.push(g.notes);
-                if (g.archived) tags.push('архив');
-                if (g.isBuiltIn) tags.push('встроенный');
-                const items = [g.cipher, g.basement].filter(Boolean) as ManagedLicenseRecord[];
-                if (items.length > 0 && items.every((i) => !i.active)) tags.push('откл.');
-                return (
-                  <option key={g.pairId} value={g.pairId}>
-                    {g.ownerName}
-                    {tags.length > 0 ? ` (${tags.join(', ')})` : ''}
-                  </option>
-                );
-              })}
-            </select>
-            {masterGroup && (
-              <button
-                type="button"
-                disabled={isUpdatingMaster}
-                onClick={() => void handleSetMasterPair(null)}
-                className="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-700 text-xs font-medium cursor-pointer disabled:opacity-50"
-              >
-                Снять
-              </button>
-            )}
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-sm font-bold text-white">
+                Мастер-ключи по предметам (до {MAX_MASTER_KEYS_PER_SUBJECT} на каждый предмет)
+              </span>
+              <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-amber-500/15 text-amber-200 border border-amber-400/40">
+                Изоляция приложений включена
+              </span>
+            </div>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Для каждого предмета (Теплофизика, ТГУ, Экология) можно выбрать до 3 независимых мастер-ключей. Ключи другого предмета (в том числе мастер-ключи) не активируют остальные приложения.
+            </p>
           </div>
         </div>
 
-        {masterGroup && (
-          <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-amber-500/20 text-xs">
-            {masterGroup.cipher && (
-              <button
-                type="button"
-                onClick={() => void copyText('master-c', masterGroup.cipher!.keyCode)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-950/80 hover:bg-slate-900 border border-amber-500/30 text-amber-100 font-mono text-[11px] cursor-pointer"
-                title="Скопировать ключ шифра (достаточно ввести один из двух)"
+        <div className="grid grid-cols-1 xl:grid-cols-3 gap-3">
+          {SUBJECT_LIST.map((subj) => {
+            const subjInfo = SUBJECTS_INFO[subj];
+            const subjKeys = keysBySubject[subj];
+            const selectedMasters = masterKeysBySubject[subj];
+            const selectedHashes = selectedMasters.map((m) => m.keyHash);
+
+            return (
+              <div
+                key={subj}
+                data-testid={`admin-master-subject-${subj}`}
+                className={`rounded-xl p-3.5 border space-y-2.5 transition ${
+                  selectedMasters.length > 0
+                    ? 'bg-amber-950/20 border-amber-500/45'
+                    : 'bg-slate-950/60 border-slate-800'
+                }`}
               >
-                <span className="text-amber-400 font-sans font-semibold">Ключ 1:</span>
-                <span>{maskKey(masterGroup.cipher.keyCode)}</span>
-                {copiedId === 'master-c' ? (
-                  <Check className="w-3 h-3 text-emerald-400" />
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span
+                      className={`text-[10px] font-bold px-2 py-0.5 rounded border ${getSubjectBadgeClasses(
+                        subj
+                      )}`}
+                    >
+                      {subjInfo.label}
+                    </span>
+                    <span className="text-[11px] font-mono text-amber-200">
+                      {selectedMasters.length} / {MAX_MASTER_KEYS_PER_SUBJECT}
+                    </span>
+                  </div>
+                  {selectedMasters.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={isUpdatingMaster}
+                      onClick={() => void handleSetMasterKeysForSubject(subj, [])}
+                      className="text-[11px] text-slate-400 hover:text-white px-2 py-0.5 rounded bg-slate-900 border border-slate-700 cursor-pointer disabled:opacity-50"
+                    >
+                      Снять все
+                    </button>
+                  )}
+                </div>
+
+                {subjKeys.length === 0 ? (
+                  <div className="text-[11px] text-slate-500 bg-slate-900/60 border border-dashed border-slate-800 rounded-lg px-3 py-3 text-center">
+                    Нет ключей для предмета «{subjInfo.label}». Создайте пару ниже.
+                  </div>
                 ) : (
-                  <Copy className="w-3 h-3 text-amber-300" />
+                  <div className="space-y-2">
+                    {[0, 1, 2].map((slotIdx) => {
+                      const slotRec = selectedMasters[slotIdx];
+                      const otherSelected = new Set(
+                        selectedHashes.filter((h) => h !== slotRec?.keyHash)
+                      );
+                      const availableOptions = subjKeys.filter(
+                        (k) => k.keyHash === slotRec?.keyHash || !otherSelected.has(k.keyHash)
+                      );
+
+                      return (
+                        <div key={slotIdx} className="space-y-1">
+                          <div className="flex items-center gap-1.5">
+                            <select
+                              value={slotRec?.keyHash ?? ''}
+                              disabled={isUpdatingMaster}
+                              data-testid={`admin-master-select-${subj}-${slotIdx}`}
+                              aria-label={`Мастер-ключ ${slotIdx + 1} (${subjInfo.label})`}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                const next = [...selectedHashes];
+                                if (!val) {
+                                  if (slotIdx < next.length) {
+                                    next.splice(slotIdx, 1);
+                                  }
+                                } else if (slotIdx < next.length) {
+                                  next[slotIdx] = val;
+                                } else {
+                                  next.push(val);
+                                }
+                                const dedup = Array.from(new Set(next)).slice(
+                                  0,
+                                  MAX_MASTER_KEYS_PER_SUBJECT
+                                );
+                                void handleSetMasterKeysForSubject(subj, dedup);
+                              }}
+                              className="flex-1 min-w-0 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-[11px] text-white focus:outline-none focus:ring-2 focus:ring-amber-500 cursor-pointer disabled:opacity-50"
+                            >
+                              <option value="">— Слот {slotIdx + 1}: не выбран —</option>
+                              {availableOptions.map((rec) => {
+                                const scopeText =
+                                  subj === 'teplofiz'
+                                    ? rec.scope === 'cipher'
+                                      ? 'Шифр'
+                                      : 'Подвал'
+                                    : rec.scope === 'cipher'
+                                    ? 'Ключ 1'
+                                    : 'Ключ 2';
+                                const extra: string[] = [scopeText];
+                                if (rec.notes) extra.push(rec.notes);
+                                if (!rec.active) extra.push('откл.');
+                                if (rec.archived) extra.push('архив');
+                                return (
+                                  <option key={rec.keyHash} value={rec.keyHash}>
+                                    {rec.ownerName} ({extra.join(', ')})
+                                  </option>
+                                );
+                              })}
+                            </select>
+
+                            {slotRec && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void copyText(`master-${subj}-${slotIdx}`, slotRec.keyCode)
+                                  }
+                                  title="Скопировать мастер-ключ"
+                                  className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-amber-300 cursor-pointer shrink-0"
+                                >
+                                  {copiedId === `master-${subj}-${slotIdx}` ? (
+                                    <Check className="w-3.5 h-3.5 text-emerald-400" />
+                                  ) : (
+                                    <Copy className="w-3.5 h-3.5" />
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isUpdatingMaster}
+                                  onClick={() => {
+                                    const next = selectedHashes.filter((h) => h !== slotRec.keyHash);
+                                    void handleSetMasterKeysForSubject(subj, next);
+                                  }}
+                                  title="Убрать из слота"
+                                  className="p-1.5 rounded-lg bg-slate-900 hover:bg-rose-950/60 border border-slate-700 text-slate-400 hover:text-rose-300 cursor-pointer shrink-0 disabled:opacity-50"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              </>
+                            )}
+                          </div>
+                          {slotRec && (
+                            <div className="flex items-center justify-between gap-2 px-1 text-[10px] text-slate-400">
+                              <span className="font-mono truncate text-amber-100/90">
+                                {maskKey(slotRec.keyCode)}
+                              </span>
+                              <span className="shrink-0">
+                                {!slotRec.active ? (
+                                  <span className="text-rose-400">отключён</span>
+                                ) : slotRec.archived ? (
+                                  <span className="text-sky-400">в архиве</span>
+                                ) : (
+                                  <span className="text-emerald-400">активен</span>
+                                )}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
                 )}
-              </button>
-            )}
-            {masterGroup.basement && (
-              <button
-                type="button"
-                onClick={() => void copyText('master-b', masterGroup.basement!.keyCode)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-950/80 hover:bg-slate-900 border border-amber-500/30 text-amber-100 font-mono text-[11px] cursor-pointer"
-                title="Скопировать ключ подвала (достаточно ввести один из двух)"
-              >
-                <span className="text-amber-400 font-sans font-semibold">Ключ 2:</span>
-                <span>{maskKey(masterGroup.basement.keyCode)}</span>
-                {copiedId === 'master-b' ? (
-                  <Check className="w-3 h-3 text-emerald-400" />
-                ) : (
-                  <Copy className="w-3 h-3 text-amber-300" />
-                )}
-              </button>
-            )}
-            {masterGroup.archived && (
-              <span className="text-[11px] text-slate-300 bg-slate-900/90 border border-slate-700 px-2 py-1 rounded-lg">
-                Находится в архиве (продолжает работать)
-              </span>
-            )}
-            {[masterGroup.cipher, masterGroup.basement]
-              .filter(Boolean)
-              .every((r) => !(r as ManagedLicenseRecord).active) && (
-              <span className="text-[11px] text-rose-300 bg-rose-950/60 border border-rose-500/40 px-2 py-1 rounded-lg flex items-center gap-1">
-                <AlertTriangle className="w-3 h-3" />
-                <span>Оба ключа отключены — включите хотя бы один для работы мастер-доступа</span>
-              </span>
-            )}
-          </div>
-        )}
+              </div>
+            );
+          })}
+        </div>
       </div>
 
       {/* Форма создания пары лицензий */}
@@ -1306,9 +1464,38 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
         onSubmit={handleCreatePair}
         className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-3"
       >
-        <div className="flex items-center gap-2 text-sm font-bold text-white">
-          <Plus className="w-4 h-4 text-emerald-400" />
-          <span>Создать 2 лицензии для нового пользователя (Шифр + Подвал)</span>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-sm font-bold text-white">
+            <Plus className="w-4 h-4 text-emerald-400" />
+            <span>
+              Создать 2 лицензии для нового пользователя (
+              {newPairSubject === 'teplofiz'
+                ? 'Шифр + Подвал'
+                : SUBJECTS_INFO[newPairSubject].label}
+              )
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-1 bg-slate-950 border border-slate-800 p-1 rounded-xl text-xs">
+            {SUBJECT_LIST.map((subj) => {
+              const info = SUBJECTS_INFO[subj];
+              const isSelected = newPairSubject === subj;
+              return (
+                <button
+                  key={subj}
+                  type="button"
+                  data-testid={`admin-create-subject-${subj}`}
+                  onClick={() => setNewPairSubject(subj)}
+                  className={`px-2.5 py-1 rounded-lg font-semibold transition cursor-pointer ${
+                    isSelected
+                      ? 'bg-emerald-600 text-white shadow'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {info.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
           <input
@@ -1336,7 +1523,11 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
             className="py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold shadow-lg shadow-emerald-950/40 flex items-center justify-center gap-2 cursor-pointer"
           >
             <KeyRound className="w-4 h-4" />
-            <span>{isCreating ? 'Создание...' : 'Создать 2 лицензии'}</span>
+            <span>
+              {isCreating
+                ? 'Создание...'
+                : `Создать (${SUBJECTS_INFO[newPairSubject].label})`}
+            </span>
           </button>
         </div>
 
@@ -1346,12 +1537,19 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
             data-testid="admin-created-pair-card"
             className="mt-3 bg-emerald-950/40 border border-emerald-500/50 rounded-xl p-4 space-y-2.5"
           >
-            <div className="flex items-center justify-between gap-2">
-              <div className="text-xs font-bold text-emerald-300 flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-bold text-emerald-300 flex items-center gap-1.5 flex-wrap">
                 <CheckCircle2 className="w-4 h-4" />
                 <span>
-                  Создана пара ключей для «{lastCreatedPair.ownerName}» (
+                  Созданы ключи для «{lastCreatedPair.ownerName}» (
                   {lastCreatedPair.mode === 'cloud' ? 'Firebase' : 'локально'}):
+                </span>
+                <span
+                  className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${getSubjectBadgeClasses(
+                    lastCreatedPair.subject
+                  )}`}
+                >
+                  {SUBJECTS_INFO[lastCreatedPair.subject].label}
                 </span>
               </div>
               <div className="flex items-center gap-2">
@@ -1360,7 +1558,11 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
                   onClick={() =>
                     void copyText(
                       'new-both',
-                      `Пользователь: ${lastCreatedPair.ownerName}\nКлюч на шифр: ${lastCreatedPair.cipherCode}\nКлюч на подвал: ${lastCreatedPair.basementCode}`
+                      `Предмет: ${SUBJECTS_INFO[lastCreatedPair.subject].label}\nПользователь: ${lastCreatedPair.ownerName}\n${
+                        lastCreatedPair.subject === 'teplofiz' ? 'Ключ на шифр' : 'Ключ 1'
+                      }: ${lastCreatedPair.cipherCode}\n${
+                        lastCreatedPair.subject === 'teplofiz' ? 'Ключ на подвал' : 'Ключ 2'
+                      }: ${lastCreatedPair.basementCode}`
                     )
                   }
                   className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
@@ -1384,7 +1586,9 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
               <div className="bg-slate-950/80 border border-slate-800 rounded-lg px-3 py-2 flex items-center justify-between gap-2">
                 <div>
-                  <span className="text-slate-400 text-[10px] block">Ключ на шифр:</span>
+                  <span className="text-slate-400 text-[10px] block">
+                    {lastCreatedPair.subject === 'teplofiz' ? 'Ключ на шифр:' : 'Ключ 1:'}
+                  </span>
                   <span className="font-mono font-bold text-white">{lastCreatedPair.cipherCode}</span>
                 </div>
                 <button
@@ -1397,7 +1601,9 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
               </div>
               <div className="bg-slate-950/80 border border-slate-800 rounded-lg px-3 py-2 flex items-center justify-between gap-2">
                 <div>
-                  <span className="text-slate-400 text-[10px] block">Ключ на подвал:</span>
+                  <span className="text-slate-400 text-[10px] block">
+                    {lastCreatedPair.subject === 'teplofiz' ? 'Ключ на подвал:' : 'Ключ 2:'}
+                  </span>
                   <span className="font-mono font-bold text-white">{lastCreatedPair.basementCode}</span>
                 </div>
                 <button
@@ -1413,10 +1619,10 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
         )}
       </form>
 
-      {/* Переключатель Основные / Архив + поиск и фильтры */}
+      {/* Переключатель Основные / Архив + фильтр по предмету + поиск и фильтры */}
       <div className="space-y-2.5">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
-          <div className="inline-flex items-center gap-1 bg-slate-900 border border-slate-800 p-1 rounded-xl text-xs self-start">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="inline-flex items-center gap-1 bg-slate-900 border border-slate-800 p-1 rounded-xl text-xs">
             <button
               type="button"
               onClick={() => setArchiveView('main')}
@@ -1461,44 +1667,77 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
             </button>
           </div>
 
-          <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 flex-1 lg:max-w-3xl">
-            <div className="relative flex-1">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder={
-                  archiveView === 'archive'
-                    ? 'Поиск в архиве по имени, ключу, шифру...'
-                    : 'Поиск по имени, ключу, шифру или заметке...'
-                }
-                className="w-full bg-slate-900 border border-slate-800 rounded-xl pl-9 pr-3.5 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
-              />
-            </div>
-            <div className="flex flex-wrap items-center gap-1 bg-slate-900 border border-slate-800 p-1 rounded-xl text-xs shrink-0">
-              {(
-                [
-                  { id: 'all', label: 'Все' },
-                  { id: 'active', label: 'Активные' },
-                  { id: 'disabled', label: 'Отключённые' },
-                  { id: 'locked', label: 'С шифром' },
-                ] as const
-              ).map((f) => (
-                <button
-                  key={f.id}
-                  type="button"
-                  onClick={() => setStatusFilter(f.id)}
-                  className={`px-2.5 py-1 rounded-lg font-medium transition cursor-pointer ${
-                    statusFilter === f.id
-                      ? 'bg-blue-600 text-white'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  {f.label}
-                </button>
-              ))}
-            </div>
+          <div className="inline-flex flex-wrap items-center gap-1 bg-slate-900 border border-slate-800 p-1 rounded-xl text-xs">
+            <button
+              type="button"
+              data-testid="admin-subject-filter-all"
+              onClick={() => setSubjectFilter('all')}
+              className={`px-2.5 py-1 rounded-lg font-medium transition cursor-pointer ${
+                subjectFilter === 'all'
+                  ? 'bg-slate-700 text-white'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              Все предметы
+            </button>
+            {SUBJECT_LIST.map((subj) => (
+              <button
+                key={subj}
+                type="button"
+                data-testid={`admin-subject-filter-${subj}`}
+                onClick={() => setSubjectFilter(subj)}
+                className={`px-2.5 py-1 rounded-lg font-medium transition flex items-center gap-1.5 cursor-pointer ${
+                  subjectFilter === subj
+                    ? 'bg-blue-600 text-white'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <span>{SUBJECTS_INFO[subj].label}</span>
+                <span className="text-[10px] font-mono opacity-80">
+                  {pairCounts.bySubject[subj]}
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder={
+                archiveView === 'archive'
+                  ? 'Поиск в архиве по имени, ключу, шифру...'
+                  : 'Поиск по имени, ключу, шифру или заметке...'
+              }
+              className="w-full bg-slate-900 border border-slate-800 rounded-xl pl-9 pr-3.5 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
+          </div>
+          <div className="flex flex-wrap items-center gap-1 bg-slate-900 border border-slate-800 p-1 rounded-xl text-xs shrink-0">
+            {(
+              [
+                { id: 'all', label: 'Все' },
+                { id: 'active', label: 'Активные' },
+                { id: 'disabled', label: 'Отключённые' },
+                { id: 'locked', label: 'С шифром' },
+              ] as const
+            ).map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => setStatusFilter(f.id)}
+                className={`px-2.5 py-1 rounded-lg font-medium transition cursor-pointer ${
+                  statusFilter === f.id
+                    ? 'bg-blue-600 text-white'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                {f.label}
+              </button>
+            ))}
           </div>
         </div>
 
@@ -1544,12 +1783,13 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
             const allActive = pairItems.length > 0 && pairItems.every((i) => i.active);
             const isConfirmingDel = confirmDeletePairId === group.pairId;
             const isRenaming = renamingPairId === group.pairId;
+            const isTeplofiz = group.subject === 'teplofiz';
 
             const renderScopeCard = (scope: LicenseScope, rec?: ManagedLicenseRecord) => {
               if (!rec) {
                 return (
                   <div className="bg-slate-950/40 border border-dashed border-slate-800 rounded-xl p-3 text-xs text-slate-500 flex items-center justify-center">
-                    Нет ключа ({scope === 'cipher' ? 'Шифр' : 'Подвал'})
+                    Нет ключа ({scope === 'cipher' ? (isTeplofiz ? 'Шифр' : 'Ключ 1') : isTeplofiz ? 'Подвал' : 'Ключ 2'})
                   </div>
                 );
               }
@@ -1564,9 +1804,21 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
                 >
                   <div className="flex items-center justify-between gap-2 flex-wrap">
                     <span className="text-xs font-bold text-white">
-                      {scope === 'cipher' ? '1. Ключ на шифр' : '2. Ключ на подвал'}
+                      {isTeplofiz
+                        ? scope === 'cipher'
+                          ? '1. Ключ на шифр'
+                          : '2. Ключ на подвал'
+                        : scope === 'cipher'
+                        ? '1. Основной ключ'
+                        : '2. Дополнительный ключ'}
                     </span>
                     <div className="flex items-center gap-1.5 flex-wrap">
+                      {rec.isMaster && (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200 border border-amber-400/50">
+                          <Crown className="w-2.5 h-2.5" />
+                          <span>МАСТЕР</span>
+                        </span>
+                      )}
                       <span
                         className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${
                           rec.active
@@ -1634,9 +1886,14 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
                     </div>
                   </div>
 
-                  {/* Статус фиксации шифра / подвала */}
+                  {/* Статус фиксации / предметной изоляции */}
                   <div className="text-[11px] bg-slate-900/60 border border-slate-800/80 rounded-lg px-2.5 py-1.5 space-y-0.5">
-                    {rec.isMaster ? (
+                    {!isTeplofiz ? (
+                      <div className="text-slate-300">
+                        Только для приложения «{SUBJECTS_INFO[group.subject].label}».
+                        {rec.isMaster ? ' Статус: мастер-ключ.' : ''}
+                      </div>
+                    ) : rec.isMaster ? (
                       <div className="text-amber-300 font-semibold flex items-center gap-1">
                         <Crown className="w-3 h-3 shrink-0" />
                         <span>Мастер-ключ: фиксация и пароли отключены</span>
@@ -1672,7 +1929,7 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
 
                   {/* Кнопки управления */}
                   <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                    {onLoadIntoWorkspace && (
+                    {isTeplofiz && onLoadIntoWorkspace && (
                       <button
                         type="button"
                         disabled={isBusy}
@@ -1693,15 +1950,36 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
                         <span>Загрузить себе</span>
                       </button>
                     )}
+                    {isTeplofiz && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => openParamEditor(rec)}
+                        data-testid={`admin-edit-btn-${scope}`}
+                        className="flex-1 min-w-[115px] px-2.5 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/35 text-indigo-200 border border-indigo-500/40 text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        <Sliders className="w-3 h-3" />
+                        <span>Параметры</span>
+                      </button>
+                    )}
                     <button
                       type="button"
-                      disabled={isBusy}
-                      onClick={() => openParamEditor(rec)}
-                      data-testid={`admin-edit-btn-${scope}`}
-                      className="flex-1 min-w-[125px] px-2.5 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/35 text-indigo-200 border border-indigo-500/40 text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      disabled={isUpdatingMaster || isBusy}
+                      data-testid={`admin-master-key-${rec.keyHash}`}
+                      onClick={() => void handleToggleMasterKey(rec)}
+                      title={
+                        rec.isMaster
+                          ? 'Снять статус мастер-ключа'
+                          : `Назначить мастер-ключом для «${SUBJECTS_INFO[rec.subject].label}» (до 3 на предмет)`
+                      }
+                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border flex items-center gap-1 cursor-pointer disabled:opacity-50 ${
+                        rec.isMaster
+                          ? 'bg-amber-500/25 hover:bg-amber-500/35 text-amber-200 border-amber-400/60'
+                          : 'bg-slate-900 hover:bg-amber-950/50 text-slate-300 hover:text-amber-200 border-slate-700 hover:border-amber-500/40'
+                      }`}
                     >
-                      <Sliders className="w-3 h-3" />
-                      <span>Параметры</span>
+                      <Crown className="w-3 h-3" />
+                      <span>{rec.isMaster ? 'Снять мастер' : 'Мастер'}</span>
                     </button>
                     <button
                       type="button"
@@ -1716,7 +1994,7 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
                       <Power className="w-3 h-3" />
                       <span>{rec.active ? 'Откл.' : 'Вкл.'}</span>
                     </button>
-                    {rec.locked && (
+                    {isTeplofiz && rec.locked && (
                       <button
                         type="button"
                         disabled={isBusy}
@@ -1780,6 +2058,13 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
                   ) : (
                     <div className="flex items-center gap-2 flex-wrap min-w-0">
                       <UserCheck className="w-4 h-4 text-blue-400 shrink-0" />
+                      <span
+                        className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${getSubjectBadgeClasses(
+                          group.subject
+                        )}`}
+                      >
+                        {SUBJECTS_INFO[group.subject].label}
+                      </span>
                       <span className="text-sm font-bold text-white truncate">
                         {group.ownerName}
                       </span>
@@ -1789,7 +2074,9 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
                       {group.isMaster && (
                         <span className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200 border border-amber-400/50">
                           <Crown className="w-3 h-3 text-amber-300" />
-                          <span>МАСТЕР</span>
+                          <span>
+                            МАСТЕР{group.masterCount > 1 ? ` (${group.masterCount})` : ''}
+                          </span>
                         </span>
                       )}
                       {group.archived && (
@@ -1819,7 +2106,7 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
                   )}
 
                   <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                    {onLoadIntoWorkspace && (group.cipher || group.basement) && (
+                    {isTeplofiz && onLoadIntoWorkspace && (group.cipher || group.basement) && (
                       <button
                         type="button"
                         data-testid={`admin-load-pair-${group.pairId}`}
@@ -1853,7 +2140,11 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
                         onClick={() =>
                           void copyText(
                             `pair-${group.pairId}`,
-                            `Пользователь: ${group.ownerName}\nКлюч на шифр: ${group.cipher!.keyCode}\nКлюч на подвал: ${group.basement!.keyCode}`
+                            `Предмет: ${SUBJECTS_INFO[group.subject].label}\nПользователь: ${group.ownerName}\n${
+                              isTeplofiz ? 'Ключ на шифр' : 'Ключ 1'
+                            }: ${group.cipher!.keyCode}\n${
+                              isTeplofiz ? 'Ключ на подвал' : 'Ключ 2'
+                            }: ${group.basement!.keyCode}`
                           )
                         }
                         className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[11px] font-medium flex items-center gap-1 cursor-pointer"
@@ -1866,30 +2157,6 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
                         <span>Оба ключа</span>
                       </button>
                     )}
-                    <button
-                      type="button"
-                      disabled={isUpdatingMaster || busyHash === group.pairId}
-                      data-testid={`admin-master-pair-${group.pairId}`}
-                      onClick={() =>
-                        void handleSetMasterPair(
-                          group.isMaster ? null : group.pairId,
-                          group.ownerName
-                        )
-                      }
-                      title={
-                        group.isMaster
-                          ? 'Снять статус мастер-лицензии'
-                          : 'Назначить мастер-лицензией (без ограничений, фиксации и паролей)'
-                      }
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border flex items-center gap-1 cursor-pointer transition disabled:opacity-50 ${
-                        group.isMaster
-                          ? 'bg-amber-500/25 hover:bg-amber-500/35 text-amber-200 border-amber-400/60'
-                          : 'bg-slate-800 hover:bg-amber-950/50 text-slate-300 hover:text-amber-200 border-slate-700 hover:border-amber-500/40'
-                      }`}
-                    >
-                      <Crown className="w-3 h-3" />
-                      <span>{group.isMaster ? 'Снять мастер' : 'Мастер'}</span>
-                    </button>
                     <button
                       type="button"
                       disabled={busyHash === `arch-${group.pairId}`}
