@@ -1,0 +1,263 @@
+{
+  "entities": {
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Trusted database record granting administrator privileges for license management.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the administrator.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified administrator email address.",
+          "maxLength": 200
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when admin access was granted."
+        }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "AdminLicenseMeta": {
+      "title": "AdminLicenseMeta",
+      "description": "Admin-only PII and plaintext key metadata, split from operational license state so students cannot read keys or other users' names.",
+      "type": "object",
+      "properties": {
+        "keyHash": {
+          "type": "string",
+          "description": "SHA-256 hex digest of normalized license key.",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "keyCode": {
+          "type": "string",
+          "description": "Plaintext license key displayed to admin for copying.",
+          "minLength": 4,
+          "maxLength": 64,
+          "pattern": "^[A-Z0-9\\-]+$"
+        },
+        "ownerName": {
+          "type": "string",
+          "description": "Student or user display name associated with the license.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "scope": {
+          "type": "string",
+          "description": "License access scope.",
+          "enum": ["cipher", "basement"]
+        },
+        "pairId": {
+          "type": "string",
+          "description": "Identifier grouping a user's paired cipher and basement licenses.",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Mirrored active flag indicating whether the license is enabled."
+        },
+        "notes": {
+          "type": "string",
+          "description": "Optional admin comment about this license.",
+          "maxLength": 300
+        },
+        "isBuiltIn": {
+          "type": "boolean",
+          "description": "Whether this license corresponds to a built-in default key."
+        },
+        "archived": {
+          "type": "boolean",
+          "description": "Whether this license is hidden in the admin archive (keys remain active and editable)."
+        },
+        "isMaster": {
+          "type": "boolean",
+          "description": "Whether this license grants unrestricted master access without limits or passwords."
+        },
+        "createdBy": {
+          "type": "string",
+          "description": "Admin Firebase Auth UID who created this record.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last modification."
+        }
+      },
+      "required": ["keyHash", "keyCode", "ownerName", "scope", "pairId", "active", "createdBy", "createdAt", "updatedAt"]
+    },
+    "LicenseState": {
+      "title": "LicenseState",
+      "description": "Operational license state keyed by SHA-256 key hash (no PII, no plaintext key). Enables key validation, cipher recall on re-activation, status revocation, and live admin parameter sync.",
+      "type": "object",
+      "properties": {
+        "keyHash": {
+          "type": "string",
+          "description": "SHA-256 hex digest of normalized license key (matches document ID).",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "scope": {
+          "type": "string",
+          "description": "License access scope.",
+          "enum": ["cipher", "basement"]
+        },
+        "pairId": {
+          "type": "string",
+          "description": "Identifier grouping a user's paired cipher and basement licenses.",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether this license key is currently active (admin-controlled)."
+        },
+        "activated": {
+          "type": "boolean",
+          "description": "Whether the key has been activated at least once."
+        },
+        "activatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of first activation (optional)."
+        },
+        "locked": {
+          "type": "boolean",
+          "description": "Whether the initial calculation has been committed and locked."
+        },
+        "lockedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the calculation was locked (optional)."
+        },
+        "rawCipherPreview": {
+          "type": "string",
+          "description": "Short non-PII preview of bound cipher or basement dimensions.",
+          "maxLength": 200
+        },
+        "cipherSnapshot": {
+          "type": "object",
+          "description": "Native Firestore map of DecodedCipher parameters bound to a cipher license."
+        },
+        "basementOverrides": {
+          "type": "object",
+          "description": "Native Firestore map of basement CalculationOverrides bound to a basement license."
+        },
+        "isMaster": {
+          "type": "boolean",
+          "description": "Admin-controlled flag granting unrestricted master access across all scopes and exports."
+        },
+        "adminRevision": {
+          "type": "number",
+          "description": "Monotonic counter incremented on admin parameter updates."
+        },
+        "createdBy": {
+          "type": "string",
+          "description": "Admin Firebase Auth UID who provisioned this license.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": ["keyHash", "scope", "pairId", "active", "activated", "locked", "adminRevision", "createdBy", "createdAt", "updatedAt"]
+    },
+    "CreatorContactSettings": {
+      "title": "CreatorContactSettings",
+      "description": "Publicly displayed application creator / administrator contact card shown in footer and instruction FAQ.",
+      "type": "object",
+      "properties": {
+        "fullName": {
+          "type": "string",
+          "description": "Full display name of the administrator/author.",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "shortName": {
+          "type": "string",
+          "description": "Short display name shown in the footer.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "groupName": {
+          "type": "string",
+          "description": "Optional student group number displayed in FAQ.",
+          "maxLength": 40
+        },
+        "telegram": {
+          "type": "string",
+          "description": "Telegram handle starting with @.",
+          "minLength": 4,
+          "maxLength": 65,
+          "pattern": "^@[A-Za-z0-9_]{3,64}$"
+        },
+        "university": {
+          "type": "string",
+          "description": "University title displayed in FAQ.",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "updatedBy": {
+          "type": "string",
+          "description": "Admin Firebase Auth UID who last updated this document.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": ["fullName", "shortName", "groupName", "telegram", "university", "updatedBy", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Trusted administrator role lookup documents."
+    },
+    "/admin_licenses/{keyHash}": {
+      "schema": { "$ref": "#/entities/AdminLicenseMeta" },
+      "description": "Admin-only license registry containing plaintext keys and owner names."
+    },
+    "/licenses/{keyHash}": {
+      "schema": { "$ref": "#/entities/LicenseState" },
+      "description": "Operational license documents addressed directly by SHA-256 key hash."
+    },
+    "/app_settings/{docId}": {
+      "schema": { "$ref": "#/entities/CreatorContactSettings" },
+      "description": "Public singleton app settings documents (only docId='creator_contact' is readable)."
+    }
+  }
+}

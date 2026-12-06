@@ -1,0 +1,8 @@
+{
+  "name": "Remix КУРСАЧ ТЕПЛОФИЗ",
+  "description": "Automate thermal physics calculations, generate PDF reports, and store project data with an intuitive, interactive interface.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

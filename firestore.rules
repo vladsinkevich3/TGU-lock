@@ -1,0 +1,339 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net — default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Reusable Hardened Primitives
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidPairId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 64 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidKeyHash(hash) {
+      return hash is string && hash.size() == 64 && hash.matches('^[a-f0-9]{64}$');
+    }
+
+    function isValidKeyCode(code) {
+      return code is string && code.size() >= 4 && code.size() <= 64 && code.matches('^[A-Z0-9\\-]+$');
+    }
+
+    function isValidScope(scope) {
+      return scope == 'cipher' || scope == 'basement';
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'vladsinkevich3@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function optMapKeyEq(m1, m2, k) {
+      return (!(k in m1) && !(k in m2)) || (k in m1 && k in m2 && m1[k] == m2[k]);
+    }
+
+    // 3. Entity Validation Blueprints (Anti-Update-Gap)
+    function isValidAdminLicenseMeta(data, keyHash) {
+      return data.keys().hasAll([
+          'keyHash', 'keyCode', 'ownerName', 'scope', 'pairId',
+          'active', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'keyHash', 'keyCode', 'ownerName', 'scope', 'pairId',
+          'active', 'notes', 'isBuiltIn', 'archived', 'isMaster',
+          'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keyHash == keyHash
+        && isValidKeyHash(data.keyHash)
+        && isValidKeyCode(data.keyCode)
+        && data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 120
+        && isValidScope(data.scope)
+        && isValidPairId(data.pairId)
+        && data.active is bool
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
+        && (!('isBuiltIn' in data) || data.isBuiltIn is bool)
+        && (!('archived' in data) || data.archived is bool)
+        && (!('isMaster' in data) || data.isMaster is bool)
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLicenseState(data, keyHash) {
+      return data.keys().hasAll([
+          'keyHash', 'scope', 'pairId', 'active', 'activated',
+          'locked', 'adminRevision', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'keyHash', 'scope', 'pairId', 'active', 'activated',
+          'activatedAt', 'locked', 'lockedAt', 'rawCipherPreview',
+          'cipherSnapshot', 'basementOverrides', 'isMaster', 'adminRevision',
+          'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keyHash == keyHash
+        && isValidKeyHash(data.keyHash)
+        && isValidScope(data.scope)
+        && isValidPairId(data.pairId)
+        && data.active is bool
+        && data.activated is bool
+        && (!('activatedAt' in data) || data.activatedAt == null || data.activatedAt is timestamp)
+        && data.locked is bool
+        && (!('lockedAt' in data) || data.lockedAt == null || data.lockedAt is timestamp)
+        && (!('rawCipherPreview' in data) || (data.rawCipherPreview is string && data.rawCipherPreview.size() <= 200))
+        && (!('cipherSnapshot' in data) || data.cipherSnapshot == null || data.cipherSnapshot is map)
+        && (!('basementOverrides' in data) || data.basementOverrides == null || data.basementOverrides is map)
+        && (!('isMaster' in data) || data.isMaster is bool)
+        && data.adminRevision is number && data.adminRevision >= 0
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function hasImmutableLicenseFieldsUnchanged() {
+      return incoming().keyHash == existing().keyHash
+        && incoming().scope == existing().scope
+        && incoming().pairId == existing().pairId
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt;
+    }
+
+    function isCoreCipherUnchanged(inc, ext) {
+      return inc is map && ext is map
+        && inc.buildingType == ext.buildingType
+        && inc.rawCipher == ext.rawCipher
+        && inc.cityCode == ext.cityCode
+        && inc.floorsCount == ext.floorsCount
+        && inc.wallCode == ext.wallCode
+        && inc.roofCode == ext.roofCode
+        && inc.basementCode == ext.basementCode
+        && inc.insulationCode == ext.insulationCode
+        && inc.windowCode == ext.windowCode;
+    }
+
+    function isBasementGeometryUnchanged(incOv, extOv) {
+      return incOv is map && extOv is map
+        && (
+          (!('basementPlan' in extOv) && !('basementPlan' in incOv))
+          || (
+            !('basementPlan' in extOv)
+            && ('basementPlan' in incOv)
+            && incOv.basementPlan is map
+            && !('floorArea' in incOv.basementPlan)
+            && !('longSide' in incOv.basementPlan)
+            && !('shortSide' in incOv.basementPlan)
+            && !('basementHeight' in incOv.basementPlan)
+            && !('cornerHeights' in incOv.basementPlan)
+            && !('plinthHeightOverride' in incOv.basementPlan)
+            && !('activeWalls' in incOv.basementPlan)
+          )
+          || (
+            ('basementPlan' in extOv) && extOv.basementPlan is map
+            && ('basementPlan' in incOv) && incOv.basementPlan is map
+            && optMapKeyEq(incOv.basementPlan, extOv.basementPlan, 'floorArea')
+            && optMapKeyEq(incOv.basementPlan, extOv.basementPlan, 'longSide')
+            && optMapKeyEq(incOv.basementPlan, extOv.basementPlan, 'shortSide')
+            && optMapKeyEq(incOv.basementPlan, extOv.basementPlan, 'basementHeight')
+            && optMapKeyEq(incOv.basementPlan, extOv.basementPlan, 'cornerHeights')
+            && optMapKeyEq(incOv.basementPlan, extOv.basementPlan, 'plinthHeightOverride')
+            && optMapKeyEq(incOv.basementPlan, extOv.basementPlan, 'activeWalls')
+          )
+        );
+    }
+
+    // 4. Action Predicates for License Holders (Tier 2 — key capability by 256-bit SHA-256 hash)
+    function isActivateAction() {
+      return existing().active == true
+        && existing().activated == false
+        && incoming().active == true
+        && incoming().activated == true
+        && incoming().activatedAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['activated', 'activatedAt', 'updatedAt']);
+    }
+
+    function isLockCipherAction() {
+      return existing().active == true
+        && existing().scope == 'cipher'
+        && existing().locked == false
+        && incoming().active == true
+        && incoming().activated == true
+        && incoming().locked == true
+        && incoming().lockedAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().cipherSnapshot is map
+        && (
+          existing().activated == true
+          ? incoming().diff(existing()).affectedKeys().hasOnly([
+              'locked', 'lockedAt', 'rawCipherPreview', 'cipherSnapshot', 'updatedAt'
+            ])
+          : (
+              incoming().activatedAt == request.time
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'activated', 'activatedAt', 'locked', 'lockedAt', 'rawCipherPreview', 'cipherSnapshot', 'updatedAt'
+              ])
+            )
+        );
+    }
+
+    function isLockBasementAction() {
+      return existing().active == true
+        && existing().scope == 'basement'
+        && existing().locked == false
+        && incoming().active == true
+        && incoming().activated == true
+        && incoming().locked == true
+        && incoming().lockedAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().basementOverrides is map
+        && (
+          existing().activated == true
+          ? incoming().diff(existing()).affectedKeys().hasOnly([
+              'locked', 'lockedAt', 'rawCipherPreview', 'basementOverrides', 'updatedAt'
+            ])
+          : (
+              incoming().activatedAt == request.time
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'activated', 'activatedAt', 'locked', 'lockedAt', 'rawCipherPreview', 'basementOverrides', 'updatedAt'
+              ])
+            )
+        );
+    }
+
+    function isTuneLockedCipherAction() {
+      return existing().active == true
+        && existing().scope == 'cipher'
+        && existing().locked == true
+        && incoming().active == true
+        && incoming().locked == true
+        && incoming().updatedAt == request.time
+        && isCoreCipherUnchanged(incoming().cipherSnapshot, existing().cipherSnapshot)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['cipherSnapshot', 'updatedAt']);
+    }
+
+    function isTuneLockedBasementAction() {
+      return existing().active == true
+        && existing().scope == 'basement'
+        && existing().locked == true
+        && incoming().active == true
+        && incoming().locked == true
+        && incoming().updatedAt == request.time
+        && isBasementGeometryUnchanged(incoming().basementOverrides, existing().basementOverrides)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['basementOverrides', 'updatedAt']);
+    }
+
+    // 5. Trusted Admin Lookup Collection
+    match /admins/{uid} {
+      allow get: if isVerifiedUser() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
+      allow list: if false;
+      allow create, update, delete: if false;
+    }
+
+    // 6. Admin-Only License Metadata (PII + Plaintext Key Codes)
+    match /admin_licenses/{keyHash} {
+      allow get: if isVerifiedUser() && isValidKeyHash(keyHash) && isAdmin();
+      allow list: if isVerifiedUser() && isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidKeyHash(keyHash)
+        && isValidAdminLicenseMeta(incoming(), keyHash)
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isVerifiedUser()
+        && isValidKeyHash(keyHash)
+        && isValidAdminLicenseMeta(incoming(), keyHash)
+        && incoming().keyHash == existing().keyHash
+        && incoming().keyCode == existing().keyCode
+        && incoming().scope == existing().scope
+        && incoming().pairId == existing().pairId
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['ownerName', 'active', 'notes', 'archived', 'isMaster', 'updatedAt'])
+        && isAdmin();
+      allow delete: if isVerifiedUser() && isValidKeyHash(keyHash) && isAdmin();
+    }
+
+    // 7. Operational License State (Addressed strictly by 64-char SHA-256 key hash; zero PII)
+    match /licenses/{keyHash} {
+      allow get: if isValidKeyHash(keyHash);
+      allow list: if isVerifiedUser() && isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidKeyHash(keyHash)
+        && isValidLicenseState(incoming(), keyHash)
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isValidKeyHash(keyHash)
+        && isValidLicenseState(incoming(), keyHash)
+        && hasImmutableLicenseFieldsUnchanged()
+        && incoming().updatedAt == request.time
+        && (
+          (isVerifiedUser() && isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'active', 'activated', 'activatedAt', 'locked', 'lockedAt',
+            'rawCipherPreview', 'cipherSnapshot', 'basementOverrides',
+            'isMaster', 'adminRevision', 'updatedAt'
+          ]))
+          || isActivateAction()
+          || isLockCipherAction()
+          || isLockBasementAction()
+          || isTuneLockedCipherAction()
+          || isTuneLockedBasementAction()
+        );
+      allow delete: if isVerifiedUser() && isValidKeyHash(keyHash) && isAdmin();
+    }
+
+    // 8. Public Non-Sensitive App Settings (Creator / Administrator Contact Card)
+    function isValidCreatorContact(data) {
+      return data.keys().hasAll([
+          'fullName', 'shortName', 'groupName', 'telegram', 'university', 'updatedBy', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'fullName', 'shortName', 'groupName', 'telegram', 'university', 'updatedBy', 'updatedAt'
+        ])
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 140
+        && data.shortName is string && data.shortName.size() >= 1 && data.shortName.size() <= 80
+        && data.groupName is string && data.groupName.size() <= 40
+        && data.telegram is string && data.telegram.size() >= 4 && data.telegram.size() <= 65
+        && data.telegram.matches('^@[A-Za-z0-9_]{3,64}$')
+        && data.university is string && data.university.size() >= 1 && data.university.size() <= 200
+        && isValidId(data.updatedBy)
+        && data.updatedAt is timestamp;
+    }
+
+    match /app_settings/{docId} {
+      allow get: if docId == 'creator_contact';
+      allow list: if false;
+      allow create, update: if docId == 'creator_contact'
+        && isVerifiedUser()
+        && isAdmin()
+        && isValidCreatorContact(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow delete: if docId == 'creator_contact' && isVerifiedUser() && isAdmin();
+    }
+  }
+}

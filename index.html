@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <script>
+      (function () {
+        try {
+          var desc = Object.getOwnPropertyDescriptor(window, 'fetch');
+          if (desc && desc.get && !desc.set && desc.configurable) {
+            var currentFetch = window.fetch;
+            Object.defineProperty(window, 'fetch', {
+              configurable: true,
+              enumerable: Boolean(desc.enumerable),
+              get: function () {
+                return currentFetch;
+              },
+              set: function (nextFetch) {
+                if (typeof nextFetch === 'function') {
+                  currentFetch = nextFetch;
+                }
+              },
+            });
+          }
+        } catch (_e) {
+          // Игнорируем, если среда запрещает переопределение window.fetch
+        }
+        var isExtSource = function (str) {
+          return typeof str === 'string' && /^(?:chrome|moz|safari-web|safari|edge)-extension:\/\//i.test(str);
+        };
+        window.addEventListener(
+          'error',
+          function (event) {
+            var stack = event && event.error && typeof event.error.stack === 'string' ? event.error.stack : '';
+            if (isExtSource(event && event.filename) || stack.indexOf('chrome-extension://') !== -1) {
+              event.preventDefault();
+              event.stopImmediatePropagation();
+            }
+          },
+          true
+        );
+        window.addEventListener(
+          'unhandledrejection',
+          function (event) {
+            var reason = event && event.reason;
+            var stack = reason && typeof reason.stack === 'string' ? reason.stack : '';
+            if (stack.indexOf('chrome-extension://') !== -1) {
+              event.preventDefault();
+              event.stopImmediatePropagation();
+            }
+          },
+          true
+        );
+      })();
+    </script>
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <title>Теплофизика-Калькулятор (БНТУ)</title>
+    <meta name="description" content="Автоматизированный расчет курсовой работы по строительной теплофизике по нормативам РБ (Шибеко, СП 2.04.01-2020, СН 2.04.02-2020, СП 2.04.04-2026) с графиками, экспортом в PDF и Excel." />
+    <meta property="og:title" content="Теплофизика-Калькулятор (БНТУ)" />
+    <meta property="og:description" content="Автоматизированный расчет курсовой работы по строительной теплофизике по нормативам РБ (Шибеко, СП 2.04.01-2020, СН 2.04.02-2020, СП 2.04.04-2026) с графиками, экспортом в PDF и Excel." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="theme-color" content="#0f172a" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Теплофизика" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="shortcut icon" href="/favicon.ico" />
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Tinos:ital,wght@0,400;0,700;1,400&display=swap" rel="stylesheet">
+  </head>
+  <body class="bg-slate-950 text-slate-100 antialiased font-sans">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
