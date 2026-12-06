@@ -20,7 +20,9 @@ service cloud.firestore {
     }
 
     function isVerifiedUser() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+      return isSignedIn()
+        && ('email_verified' in request.auth.token)
+        && request.auth.token.email_verified == true;
     }
 
     function isValidId(id) {
@@ -49,7 +51,7 @@ service cloud.firestore {
 
     function isAdmin() {
       return isVerifiedUser() && (
-        request.auth.token.email == 'vladsinkevich3@gmail.com' ||
+        (('email' in request.auth.token) && request.auth.token.email is string && request.auth.token.email.lower() == 'vladsinkevich3@gmail.com') ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
@@ -127,16 +129,36 @@ service cloud.firestore {
     }
 
     function isCoreCipherUnchanged(inc, ext) {
-      return inc is map && ext is map
-        && inc.buildingType == ext.buildingType
-        && inc.rawCipher == ext.rawCipher
-        && inc.cityCode == ext.cityCode
-        && inc.floorsCount == ext.floorsCount
-        && inc.wallCode == ext.wallCode
-        && inc.roofCode == ext.roofCode
-        && inc.basementCode == ext.basementCode
-        && inc.insulationCode == ext.insulationCode
-        && inc.windowCode == ext.windowCode;
+      return inc is map && ext is map && (
+        (
+          ('buildingType' in ext)
+          && ('buildingType' in inc)
+          && inc.buildingType == ext.buildingType
+          && inc.rawCipher == ext.rawCipher
+          && inc.cityCode == ext.cityCode
+          && inc.floorsCount == ext.floorsCount
+          && inc.wallCode == ext.wallCode
+          && inc.roofCode == ext.roofCode
+          && inc.basementCode == ext.basementCode
+          && inc.insulationCode == ext.insulationCode
+          && inc.windowCode == ext.windowCode
+        ) || (
+          ('fuelCode' in ext) && ('boilerId' in ext)
+          && ('fuelCode' in inc) && ('boilerId' in inc)
+          && inc.fuelCode == ext.fuelCode
+          && inc.boilerId == ext.boilerId
+          && inc.loadRatio == ext.loadRatio
+          && inc.coldAirTempC == ext.coldAirTempC
+          && inc.hotAirTempC == ext.hotAirTempC
+          && inc.exitGasTempC == ext.exitGasTempC
+          && inc.feedWaterTempC == ext.feedWaterTempC
+          && inc.blowdownPercent == ext.blowdownPercent
+          && inc.economizerPipeLengthMm == ext.economizerPipeLengthMm
+          && inc.economizerPipesPerRow == ext.economizerPipesPerRow
+          && optMapKeyEq(inc, ext, 'alphaFurnaceOverride')
+          && optMapKeyEq(inc, ext, 'variantTitle')
+        )
+      );
     }
 
     function isBasementGeometryUnchanged(incOv, extOv) {
