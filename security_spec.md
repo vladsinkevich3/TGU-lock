@@ -7,7 +7,7 @@
    - `/admin_licenses/{keyHash}` stores student names (`ownerName`), plaintext license keys (`keyCode`), and admin notes. Only verified administrators (`isAdmin()`) may `get`, `list`, `create`, `update`, or `delete`.
    - `/licenses/{keyHash}` stores **zero PII and zero plaintext keys**; it holds only operational state (`scope`, `active`, `activated`, `locked`, `rawCipherPreview`, `cipherSnapshot` / `basementOverrides`, `adminRevision`, timestamps).
 3. **No Public Enumeration**: `allow list` on `/licenses/{keyHash}` and `/admin_licenses/{keyHash}` is restricted strictly to `isAdmin()`.
-4. **Verified Admin Identity**: `isAdmin()` requires `request.auth != null`, `request.auth.token.email_verified == true`, and either bootstrapped admin email `vladsinkevich3@gmail.com` or an existing `/admins/$(request.auth.uid)` document.
+4. **Verified Admin Identity**: `isAdmin()` requires `request.auth != null`, `request.auth.token.email_verified == true`, and either bootstrapped admin email (`vladautodesk2024@gmail.com` or `vladsinkevich3@gmail.com`) or an existing `/admins/$(request.auth.uid)` document.
 5. **Capability Lookup by 256-bit Hash**: Single-document `get` on `/licenses/{keyHash}` requires a valid 64-character lowercase SHA-256 hex ID (`^[a-f0-9]{64}$`).
 6. **Terminal State Locking**: Once a license holder locks `locked == true` on `/licenses/{keyHash}`, only an admin can unlock it (`locked: false`) or change immutable core cipher fields (`rawCipher`, `cityCode`, `floorsCount`, `wallCode`, `roofCode`, `basementCode`, `insulationCode`, `windowCode`).
 7. **Disabled License Immutability**: If `existing().active == false`, non-admin clients cannot perform any update action (`activate`, `lock`, or `tuneAllowedParams`).

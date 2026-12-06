@@ -45,6 +45,7 @@ import {
 import {
   auth,
   ADMIN_EMAIL,
+  ADMIN_EMAILS,
   FIREBASE_AUTH_SETTINGS_URL,
   getGoogleAuthErrorDetails,
   GoogleAuthErrorKind,
@@ -210,7 +211,7 @@ function formatFirestoreErrorForUi(err: unknown, fallback: string): string {
         const emailNote = parsed.authInfo?.email
           ? ` (аккаунт: ${parsed.authInfo.email})`
           : '';
-        return `Недостаточно прав Firestore при операции «${parsed.operationType || 'write'}»${emailNote}. Проверьте, что вход выполнен под ${ADMIN_EMAIL} и правила базы разрешают это действие.`;
+        return `Недостаточно прав Firestore при операции «${parsed.operationType || 'write'}»${emailNote}. Проверьте, что вход выполнен под ${ADMIN_EMAILS.join(' или ')} и правила базы разрешают это действие.`;
       }
       if (lower.includes('offline') || lower.includes('unavailable')) {
         return 'Нет соединения с базой Firebase Firestore. Проверьте интернет и повторите.';
@@ -222,7 +223,7 @@ function formatFirestoreErrorForUi(err: unknown, fallback: string): string {
   }
   const lowerRaw = raw.toLowerCase();
   if (lowerRaw.includes('permission') || lowerRaw.includes('insufficient')) {
-    return `Недостаточно прав Firestore. Проверьте вход под аккаунтом администратора ${ADMIN_EMAIL}.`;
+    return `Недостаточно прав Firestore. Проверьте вход под аккаунтом администратора ${ADMIN_EMAILS.join(' или ')}.`;
   }
   return raw;
 }
@@ -379,7 +380,7 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
       if (!isSignedInAdmin(user)) {
         setCloudErrorKind('other');
         setCloudError(
-          `Вы вошли как ${user.email || 'неизвестный аккаунт'}. Облачное управление доступно только для ${ADMIN_EMAIL}.`
+          `Вы вошли как ${user.email || 'неизвестный аккаунт'}. Облачное управление доступно только для ${ADMIN_EMAILS.join(' или ')}.`
         );
       } else {
         notify(`Облако Firebase подключено (${user.email})`);
@@ -1122,7 +1123,7 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
                     Войдите через Google для синхронизации между пользователями
                   </div>
                   <p className="text-amber-200/80">
-                    Сейчас открыт локальный режим (только этот браузер). Войдите под <span className="font-mono">{ADMIN_EMAIL}</span>, чтобы управлять лицензиями других пользователей через Firebase.
+                    Сейчас открыт локальный режим (только этот браузер). Войдите под <span className="font-mono">{ADMIN_EMAILS.join(' или ')}</span>, чтобы управлять лицензиями других пользователей через Firebase.
                   </p>
                 </>
               )}
