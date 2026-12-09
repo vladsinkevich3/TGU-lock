@@ -46,8 +46,9 @@ import {
   subscribeCreatorContactChanges,
   fetchCreatorContactFromCloud,
 } from './logic/creatorSettings';
-import { auth, isSignedInAdmin,
+import {
   auth,
+  isSignedInAdmin,
   signInAdminWithGoogle,
 } from './firebase';
 import { onAuthStateChanged } from 'firebase/auth';
