@@ -49,6 +49,114 @@ service cloud.firestore {
       return subject == 'teplofiz' || subject == 'tgu' || subject == 'ecology';
     }
 
+    function isValidAppId(appId) {
+      return appId == 'thermophysics' || appId == 'ecology' || appId == 'tgu';
+    }
+
+    function isValidMasterAppsList(apps) {
+      return apps is list
+        && apps.size() <= 3
+        && apps.hasOnly(['thermophysics', 'ecology', 'tgu']);
+    }
+
+    function isValidEnabledCalculations(calcs) {
+      return calcs is map
+        && calcs.keys().hasOnly([
+          'thermophysics_1', 'thermophysics_2', 'ecology_1', 'ecology_2', 'tgu_1'
+        ])
+        && (!('thermophysics_1' in calcs) || calcs.thermophysics_1 is bool)
+        && (!('thermophysics_2' in calcs) || calcs.thermophysics_2 is bool)
+        && (!('ecology_1' in calcs) || calcs.ecology_1 is bool)
+        && (!('ecology_2' in calcs) || calcs.ecology_2 is bool)
+        && (!('tgu_1' in calcs) || calcs.tgu_1 is bool);
+    }
+
+    function isValidRequestedCalculationsList(calcs) {
+      return calcs is list
+        && calcs.size() <= 5
+        && calcs.hasOnly([
+          'thermophysics_1', 'thermophysics_2', 'ecology_1', 'ecology_2', 'tgu_1'
+        ]);
+    }
+
+    function isValidChangeRequestItem(item) {
+      return item is map
+        && item.keys().hasAll(['fieldKey', 'fieldLabel', 'currentValue', 'targetValue'])
+        && item.keys().hasOnly(['fieldKey', 'fieldLabel', 'currentValue', 'targetValue'])
+        && item.fieldKey is string && item.fieldKey.size() >= 1 && item.fieldKey.size() <= 64
+        && item.fieldLabel is string && item.fieldLabel.size() >= 1 && item.fieldLabel.size() <= 120
+        && item.currentValue is string && item.currentValue.size() <= 240
+        && item.targetValue is string && item.targetValue.size() >= 1 && item.targetValue.size() <= 240;
+    }
+
+    function isValidRequestedChangesList(items) {
+      return items is list
+        && items.size() <= 10
+        && (items.size() <= 0 || isValidChangeRequestItem(items[0]))
+        && (items.size() <= 1 || isValidChangeRequestItem(items[1]))
+        && (items.size() <= 2 || isValidChangeRequestItem(items[2]))
+        && (items.size() <= 3 || isValidChangeRequestItem(items[3]))
+        && (items.size() <= 4 || isValidChangeRequestItem(items[4]))
+        && (items.size() <= 5 || isValidChangeRequestItem(items[5]))
+        && (items.size() <= 6 || isValidChangeRequestItem(items[6]))
+        && (items.size() <= 7 || isValidChangeRequestItem(items[7]))
+        && (items.size() <= 8 || isValidChangeRequestItem(items[8]))
+        && (items.size() <= 9 || isValidChangeRequestItem(items[9]));
+    }
+
+    function isValidOptionalTelegram(val) {
+      return val is string
+        && val.size() <= 65
+        && (val.size() == 0 || val.matches('^@[A-Za-z0-9_]{3,64}$'));
+    }
+
+    function isValidOptionalPhone(val) {
+      return val is string && val.size() <= 32;
+    }
+
+    function isValidChangeRequestStatus(status) {
+      return status == 'new' || status == 'in_progress' || status == 'resolved' || status == 'rejected';
+    }
+
+    function isValidHistoryActionType(actionType) {
+      return actionType == 'request_applied'
+        || actionType == 'params_updated'
+        || actionType == 'permissions_updated'
+        || actionType == 'unlocked'
+        || actionType == 'status_changed'
+        || actionType == 'master_changed'
+        || actionType == 'owner_updated';
+    }
+
+    function isValidHistoryDiffItem(item) {
+      return item is map
+        && item.keys().hasAll(['fieldLabel', 'oldValue', 'newValue'])
+        && item.keys().hasOnly(['fieldLabel', 'oldValue', 'newValue'])
+        && item.fieldLabel is string && item.fieldLabel.size() >= 1 && item.fieldLabel.size() <= 120
+        && item.oldValue is string && item.oldValue.size() <= 240
+        && item.newValue is string && item.newValue.size() <= 240;
+    }
+
+    function isValidHistoryDiffList(items) {
+      return items is list
+        && items.size() <= 15
+        && (items.size() <= 0 || isValidHistoryDiffItem(items[0]))
+        && (items.size() <= 1 || isValidHistoryDiffItem(items[1]))
+        && (items.size() <= 2 || isValidHistoryDiffItem(items[2]))
+        && (items.size() <= 3 || isValidHistoryDiffItem(items[3]))
+        && (items.size() <= 4 || isValidHistoryDiffItem(items[4]))
+        && (items.size() <= 5 || isValidHistoryDiffItem(items[5]))
+        && (items.size() <= 6 || isValidHistoryDiffItem(items[6]))
+        && (items.size() <= 7 || isValidHistoryDiffItem(items[7]))
+        && (items.size() <= 8 || isValidHistoryDiffItem(items[8]))
+        && (items.size() <= 9 || isValidHistoryDiffItem(items[9]))
+        && (items.size() <= 10 || isValidHistoryDiffItem(items[10]))
+        && (items.size() <= 11 || isValidHistoryDiffItem(items[11]))
+        && (items.size() <= 12 || isValidHistoryDiffItem(items[12]))
+        && (items.size() <= 13 || isValidHistoryDiffItem(items[13]))
+        && (items.size() <= 14 || isValidHistoryDiffItem(items[14]));
+    }
+
     function isAdmin() {
       return isVerifiedUser() && (
         (
@@ -74,14 +182,17 @@ service cloud.firestore {
           'active', 'createdBy', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'keyHash', 'keyCode', 'ownerName', 'scope', 'subject', 'pairId',
-          'active', 'notes', 'isBuiltIn', 'archived', 'isMaster',
+          'keyHash', 'keyCode', 'ownerName', 'telegram', 'phone',
+          'scope', 'subject', 'pairId', 'active', 'notes', 'isBuiltIn',
+          'archived', 'isMaster', 'masterApps', 'enabledCalculations',
           'createdBy', 'createdAt', 'updatedAt'
         ])
         && data.keyHash == keyHash
         && isValidKeyHash(data.keyHash)
         && isValidKeyCode(data.keyCode)
         && data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 120
+        && (!('telegram' in data) || isValidOptionalTelegram(data.telegram))
+        && (!('phone' in data) || isValidOptionalPhone(data.phone))
         && isValidScope(data.scope)
         && (!('subject' in data) || isValidSubject(data.subject))
         && isValidPairId(data.pairId)
@@ -90,6 +201,8 @@ service cloud.firestore {
         && (!('isBuiltIn' in data) || data.isBuiltIn is bool)
         && (!('archived' in data) || data.archived is bool)
         && (!('isMaster' in data) || data.isMaster is bool)
+        && (!('masterApps' in data) || isValidMasterAppsList(data.masterApps))
+        && (!('enabledCalculations' in data) || isValidEnabledCalculations(data.enabledCalculations))
         && isValidId(data.createdBy)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -103,8 +216,8 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'keyHash', 'scope', 'subject', 'pairId', 'active', 'activated',
           'activatedAt', 'locked', 'lockedAt', 'rawCipherPreview',
-          'cipherSnapshot', 'basementOverrides', 'isMaster', 'adminRevision',
-          'createdBy', 'createdAt', 'updatedAt'
+          'cipherSnapshot', 'basementOverrides', 'isMaster', 'masterApps',
+          'enabledCalculations', 'adminRevision', 'createdBy', 'createdAt', 'updatedAt'
         ])
         && data.keyHash == keyHash
         && isValidKeyHash(data.keyHash)
@@ -120,6 +233,8 @@ service cloud.firestore {
         && (!('cipherSnapshot' in data) || data.cipherSnapshot == null || data.cipherSnapshot is map)
         && (!('basementOverrides' in data) || data.basementOverrides == null || data.basementOverrides is map)
         && (!('isMaster' in data) || data.isMaster is bool)
+        && (!('masterApps' in data) || isValidMasterAppsList(data.masterApps))
+        && (!('enabledCalculations' in data) || isValidEnabledCalculations(data.enabledCalculations))
         && data.adminRevision is number && data.adminRevision >= 0
         && isValidId(data.createdBy)
         && data.createdAt is timestamp
@@ -286,7 +401,7 @@ service cloud.firestore {
       allow create, update, delete: if false;
     }
 
-    // 6. Admin-Only License Metadata (PII + Plaintext Key Codes)
+    // 6. Admin-Only License Metadata (PII + Contacts + Plaintext Key Codes)
     match /admin_licenses/{keyHash} {
       allow get: if isVerifiedUser() && isValidKeyHash(keyHash) && isAdmin();
       allow list: if isVerifiedUser() && isAdmin();
@@ -308,7 +423,10 @@ service cloud.firestore {
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['ownerName', 'active', 'notes', 'archived', 'isMaster', 'subject', 'updatedAt'])
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'ownerName', 'telegram', 'phone', 'active', 'notes', 'archived',
+          'isMaster', 'masterApps', 'enabledCalculations', 'subject', 'updatedAt'
+        ])
         && isAdmin();
       allow delete: if isVerifiedUser() && isValidKeyHash(keyHash) && isAdmin();
     }
@@ -332,7 +450,8 @@ service cloud.firestore {
           (isVerifiedUser() && isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
             'active', 'activated', 'activatedAt', 'locked', 'lockedAt',
             'rawCipherPreview', 'cipherSnapshot', 'basementOverrides',
-            'isMaster', 'subject', 'adminRevision', 'updatedAt'
+            'isMaster', 'masterApps', 'enabledCalculations', 'subject',
+            'adminRevision', 'updatedAt'
           ]))
           || isActivateAction()
           || isLockCipherAction()
@@ -343,7 +462,157 @@ service cloud.firestore {
       allow delete: if isVerifiedUser() && isValidKeyHash(keyHash) && isAdmin();
     }
 
-    // 8. Public Non-Sensitive App Settings (Creator / Administrator Contact Card)
+    // 8. Change Requests across all 3 Apps (Students can create; only Admins can read/update/delete)
+    function isValidChangeRequestCreate(data, requestId) {
+      return data.keys().hasAll([
+          'id', 'appId', 'appLabel', 'requesterName', 'message',
+          'status', 'requestedCalculations', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'appId', 'appLabel', 'requesterName', 'telegram', 'phone',
+          'keyHash', 'keyPreview', 'message', 'requestedCalculations',
+          'requestedChanges', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.id == requestId
+        && isValidId(data.id)
+        && isValidAppId(data.appId)
+        && data.appLabel is string && data.appLabel.size() >= 1 && data.appLabel.size() <= 60
+        && data.requesterName is string && data.requesterName.size() >= 1 && data.requesterName.size() <= 120
+        && (!('telegram' in data) || isValidOptionalTelegram(data.telegram))
+        && (!('phone' in data) || isValidOptionalPhone(data.phone))
+        && (!('keyHash' in data) || isValidKeyHash(data.keyHash))
+        && (!('keyPreview' in data) || (data.keyPreview is string && data.keyPreview.size() <= 40))
+        && data.message is string && data.message.size() >= 5 && data.message.size() <= 1000
+        && isValidRequestedCalculationsList(data.requestedCalculations)
+        && (!('requestedChanges' in data) || isValidRequestedChangesList(data.requestedChanges))
+        && data.status == 'new'
+        && data.createdAt == request.time
+        && data.updatedAt == request.time;
+    }
+
+    function isValidChangeRequestAdminState(data, requestId) {
+      return data.keys().hasAll([
+          'id', 'appId', 'appLabel', 'requesterName', 'message',
+          'status', 'requestedCalculations', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'appId', 'appLabel', 'requesterName', 'telegram', 'phone',
+          'keyHash', 'keyPreview', 'message', 'requestedCalculations',
+          'requestedChanges', 'status', 'adminComment', 'resolvedBy', 'resolvedAt',
+          'createdAt', 'updatedAt'
+        ])
+        && data.id == requestId
+        && isValidId(data.id)
+        && isValidAppId(data.appId)
+        && data.appLabel is string && data.appLabel.size() >= 1 && data.appLabel.size() <= 60
+        && data.requesterName is string && data.requesterName.size() >= 1 && data.requesterName.size() <= 120
+        && (!('telegram' in data) || isValidOptionalTelegram(data.telegram))
+        && (!('phone' in data) || isValidOptionalPhone(data.phone))
+        && (!('keyHash' in data) || isValidKeyHash(data.keyHash))
+        && (!('keyPreview' in data) || (data.keyPreview is string && data.keyPreview.size() <= 40))
+        && data.message is string && data.message.size() >= 5 && data.message.size() <= 1000
+        && isValidRequestedCalculationsList(data.requestedCalculations)
+        && (!('requestedChanges' in data) || isValidRequestedChangesList(data.requestedChanges))
+        && isValidChangeRequestStatus(data.status)
+        && (!('adminComment' in data) || (data.adminComment is string && data.adminComment.size() <= 500))
+        && (!('resolvedBy' in data) || data.resolvedBy == null || isValidId(data.resolvedBy))
+        && (!('resolvedAt' in data) || data.resolvedAt == null || data.resolvedAt is timestamp)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /change_requests/{requestId} {
+      allow get, list: if isVerifiedUser() && isAdmin();
+      allow create: if isValidId(requestId)
+        && isValidChangeRequestCreate(incoming(), requestId);
+      allow update: if isVerifiedUser()
+        && isAdmin()
+        && isValidId(requestId)
+        && isValidChangeRequestAdminState(incoming(), requestId)
+        && incoming().id == existing().id
+        && incoming().appId == existing().appId
+        && incoming().appLabel == existing().appLabel
+        && incoming().requesterName == existing().requesterName
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'adminComment', 'resolvedBy', 'resolvedAt', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedUser() && isValidId(requestId) && isAdmin();
+    }
+
+    // 9. Immutable License Change Audit Log (/license_change_history/{entryId})
+    function isValidChangeHistoryEntry(data, entryId) {
+      return data.keys().hasAll([
+          'id', 'keyHash', 'ownerName', 'appId', 'actionType', 'changes', 'changedBy', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'keyHash', 'keyPreview', 'ownerName', 'appId', 'actionType',
+          'changes', 'requestId', 'comment', 'changedBy', 'createdAt'
+        ])
+        && data.id == entryId
+        && isValidId(data.id)
+        && isValidKeyHash(data.keyHash)
+        && (!('keyPreview' in data) || (data.keyPreview is string && data.keyPreview.size() <= 40))
+        && data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 120
+        && isValidAppId(data.appId)
+        && isValidHistoryActionType(data.actionType)
+        && isValidHistoryDiffList(data.changes)
+        && (!('requestId' in data) || isValidId(data.requestId))
+        && (!('comment' in data) || (data.comment is string && data.comment.size() <= 500))
+        && data.changedBy is string && data.changedBy.size() >= 1 && data.changedBy.size() <= 200
+        && data.createdAt is timestamp;
+    }
+
+    match /license_change_history/{entryId} {
+      allow get, list: if isVerifiedUser() && isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(entryId)
+        && isValidChangeHistoryEntry(incoming(), entryId)
+        && incoming().createdAt == request.time
+        && isAdmin();
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(entryId) && isAdmin();
+    }
+
+    // 10. Admin-Only Notification Credentials (Telegram Bot Token / Chat ID)
+    function isValidAdminNotificationSettings(data) {
+      return data.keys().hasAll([
+          'emailNotifyEnabled', 'adminEmail', 'webhookNotifyEnabled', 'webhookUrl',
+          'telegramBotToken', 'telegramChatId', 'browserPushEnabled', 'soundEnabled',
+          'updatedBy', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'emailNotifyEnabled', 'adminEmail', 'webhookNotifyEnabled', 'webhookUrl',
+          'telegramBotToken', 'telegramChatId', 'browserPushEnabled', 'soundEnabled',
+          'updatedBy', 'updatedAt'
+        ])
+        && data.emailNotifyEnabled is bool
+        && data.adminEmail is string && data.adminEmail.size() <= 200
+        && data.webhookNotifyEnabled is bool
+        && data.webhookUrl is string && data.webhookUrl.size() <= 500
+        && (data.webhookUrl.size() == 0 || data.webhookUrl.matches('^https://.*'))
+        && data.telegramBotToken is string && data.telegramBotToken.size() <= 200
+        && data.telegramChatId is string && data.telegramChatId.size() <= 64
+        && data.browserPushEnabled is bool
+        && data.soundEnabled is bool
+        && isValidId(data.updatedBy)
+        && data.updatedAt is timestamp;
+    }
+
+    match /admin_settings/{docId} {
+      allow get: if docId == 'notifications' && isVerifiedUser() && isAdmin();
+      allow list: if false;
+      allow create, update: if docId == 'notifications'
+        && isVerifiedUser()
+        && isAdmin()
+        && isValidAdminNotificationSettings(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow delete: if docId == 'notifications' && isVerifiedUser() && isAdmin();
+    }
+
+    // 11. Public Non-Sensitive App Settings (Creator Contact Card & Public Notification Dispatch)
     function isValidCreatorContact(data) {
       return data.keys().hasAll([
           'fullName', 'shortName', 'groupName', 'telegram', 'university', 'updatedBy', 'updatedAt'
@@ -361,16 +630,38 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidNotificationDispatchSettings(data) {
+      return data.keys().hasAll([
+          'emailNotifyEnabled', 'adminEmail', 'webhookNotifyEnabled', 'webhookUrl',
+          'updatedBy', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'emailNotifyEnabled', 'adminEmail', 'webhookNotifyEnabled', 'webhookUrl',
+          'updatedBy', 'updatedAt'
+        ])
+        && data.emailNotifyEnabled is bool
+        && data.adminEmail is string && data.adminEmail.size() <= 200
+        && data.webhookNotifyEnabled is bool
+        && data.webhookUrl is string && data.webhookUrl.size() <= 500
+        && (data.webhookUrl.size() == 0 || data.webhookUrl.matches('^https://.*'))
+        && isValidId(data.updatedBy)
+        && data.updatedAt is timestamp;
+    }
+
     match /app_settings/{docId} {
-      allow get: if docId == 'creator_contact';
+      allow get: if docId == 'creator_contact' || docId == 'notification_dispatch';
       allow list: if false;
-      allow create, update: if docId == 'creator_contact'
-        && isVerifiedUser()
+      allow create, update: if isVerifiedUser()
         && isAdmin()
-        && isValidCreatorContact(incoming())
         && incoming().updatedBy == request.auth.uid
-        && incoming().updatedAt == request.time;
-      allow delete: if docId == 'creator_contact' && isVerifiedUser() && isAdmin();
+        && incoming().updatedAt == request.time
+        && (
+          (docId == 'creator_contact' && isValidCreatorContact(incoming())) ||
+          (docId == 'notification_dispatch' && isValidNotificationDispatchSettings(incoming()))
+        );
+      allow delete: if (docId == 'creator_contact' || docId == 'notification_dispatch')
+        && isVerifiedUser()
+        && isAdmin();
     }
   }
 }

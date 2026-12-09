@@ -29,10 +29,51 @@ import {
   inferSubjectFromPairId,
   generatePairId,
   getLocalMasterKeyHashes,
+  getLocalMasterKeyHashesForApp,
   setLocalMasterKeysForSubject,
+  setLocalMasterKeysForApp,
   toggleLocalMasterKey,
+  toggleLocalMasterKeyForApp,
   isLicenseActive,
+  isMasterLicenseActiveForApp,
+  isCalculationEnabled,
+  createUnifiedLicenseLocal,
+  activateUnifiedLicense,
+  getPresetCalculations,
+  detectPresetFromCalculations,
+  MAX_MASTER_KEYS_PER_APP,
 } from './license';
+import ExcelJS from 'exceljs';
+import {
+  normalizeLicenseTelegram,
+  getSafeLicenseTelegramUrl,
+  normalizeLicensePhone,
+  getSafeTelHref,
+  validateLicenseContacts,
+} from '../licensing/contacts';
+import {
+  submitChangeRequest,
+  getLocalChangeRequests,
+  updateLocalChangeRequestStatus,
+  deleteLocalChangeRequest,
+  sanitizeRequestedChanges,
+} from '../licensing/changeRequests';
+import {
+  applyRequestedChangesToTguInput,
+  doesRequestMatchLicenseRecords,
+} from '../licensing/applyChangeRequest';
+import {
+  recordLicenseChangeHistory,
+  getLocalChangeHistory,
+  deleteLocalChangeHistoryEntry,
+} from '../licensing/changeHistory';
+import {
+  sanitizeAdminNotificationSettings,
+  markRequestNotified,
+  hasRequestBeenNotified,
+} from '../licensing/notifications';
+import { DEFAULT_TGU_SARATOV_MOSCOW_INPUT } from './tguCalculations';
+import { buildLicensesRegistryBuffer } from '../licensing/licenseExport';
 import JSZip from 'jszip';
 import { PDF_REFERENCE_CIPHER } from './decodeCipher';
 import { calculateCoursework } from './calculations';
@@ -574,4 +615,389 @@ test('До 3 независимых мастер-ключей на каждый 
   assert.equal(getLocalMasterKeyHashes('teplofiz').length, 3);
 });
 
+test('Единый ключ UNI-XXXX и гранулярные права на 5 расчётов (пресеты и точечное переключение)', async () => {
+  installMemoryLocalStorage();
 
+  // Проверка пресетов
+  const tfPreset = getPresetCalculations('thermophysics');
+  assert.equal(detectPresetFromCalculations(tfPreset), 'thermophysics');
+  assert.equal(tfPreset.thermophysics_1, true);
+  assert.equal(tfPreset.thermophysics_2, true);
+  assert.equal(tfPreset.ecology_1, false);
+  assert.equal(tfPreset.tgu_1, false);
+
+  const allPreset = getPresetCalculations('all');
+  assert.equal(detectPresetFromCalculations(allPreset), 'all');
+  assert.equal(allPreset.tgu_1, true);
+
+  // Создаём один единый ключ сразу для ТФ-1, ЭКО-2 и ТГУ (без ТФ-2 и ЭКО-1)
+  const unified = await createUnifiedLicenseLocal({
+    ownerName: 'Смирнов Алексей',
+    telegram: 'https://t.me/smirnov_dev',
+    phone: '+375291234567',
+    notes: 'гр. 11004226',
+    enabledCalculations: {
+      thermophysics_1: true,
+      thermophysics_2: false,
+      ecology_1: false,
+      ecology_2: true,
+      tgu_1: true,
+    },
+  });
+
+  assert.match(unified.keyCode, /^UNI-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/);
+  assert.equal(unified.telegram, '@smirnov_dev');
+  assert.equal(unified.phone, '+375 (29) 123-45-67');
+
+  // 1. В Теплофизике должен открыться ТОЛЬКО расчёт 1 (thermophysics_1), но НЕ расчёт 2 (thermophysics_2)
+  const tfAct = await activateUnifiedLicense(unified.keyCode, 'thermophysics', 'cipher');
+  assert.equal(tfAct.success, true);
+  assert.equal(isCalculationEnabled('thermophysics_1'), true);
+  assert.equal(isCalculationEnabled('thermophysics_2'), false);
+  assert.deepEqual(getLicenseStatus('teplofiz'), { cipher: true, basement: false });
+
+  // Попытка отдельно активировать отключённый scope basement — отказ
+  const tfDeniedBasement = await activateUnifiedLicense(unified.keyCode, 'thermophysics', 'basement');
+  assert.equal(tfDeniedBasement.success, false);
+  assert.equal(tfDeniedBasement.missingCalculationAccess, true);
+
+  // 2. В Экологии открыт ТОЛЬКО расчёт 2 (ecology_2)
+  const ecoAct = await activateUnifiedLicense(unified.keyCode, 'ecology', 'basement');
+  assert.equal(ecoAct.success, true);
+  assert.equal(isCalculationEnabled('ecology_1'), false);
+  assert.equal(isCalculationEnabled('ecology_2'), true);
+
+  // 3. В ТГУ открыт расчёт tgu_1
+  const tguAct = await activateUnifiedLicense(unified.keyCode, 'tgu');
+  assert.equal(tguAct.success, true);
+  assert.equal(isCalculationEnabled('tgu_1'), true);
+
+  // 4. Админ включает thermophysics_2 и отключает tgu_1 с увеличением adminRevision
+  const latestRec = getAllLocalManagedLicenses().find((r) => r.keyHash === unified.keyHash)!;
+  upsertLocalAdminLicense({
+    ...latestRec,
+    enabledCalculations: {
+      ...latestRec.enabledCalculations,
+      thermophysics_2: true,
+      tgu_1: false,
+    },
+    adminRevision: latestRec.adminRevision + 1,
+  });
+
+  assert.equal(isCalculationEnabled('thermophysics_2'), true);
+  assert.equal(isCalculationEnabled('tgu_1'), false);
+
+  // Повторный ввод ключа в ТГУ теперь отклоняется, так как tgu_1 выключен
+  const tguAfterRevoke = await activateUnifiedLicense(unified.keyCode, 'tgu');
+  assert.equal(tguAfterRevoke.success, false);
+  assert.equal(tguAfterRevoke.missingCalculationAccess, true);
+});
+
+test('Мастер-лицензии по 3 на каждое приложение (независимость ТФ / ЭКО / ТГУ для единых ключей)', async () => {
+  installMemoryLocalStorage();
+  assert.equal(MAX_MASTER_KEYS_PER_APP, 3);
+
+  const keys = await Promise.all(
+    ['Ключ 1', 'Ключ 2', 'Ключ 3', 'Ключ 4'].map((name) =>
+      createUnifiedLicenseLocal({
+        ownerName: name,
+        enabledCalculations: getPresetCalculations('all'),
+      })
+    )
+  );
+
+  // Один и тот же ключ можно сделать мастером для ТФ и ТГУ, не делая его мастером для ЭКО
+  assert.equal(toggleLocalMasterKeyForApp(keys[0].keyHash, 'thermophysics', true).ok, true);
+  assert.equal(toggleLocalMasterKeyForApp(keys[0].keyHash, 'tgu', true).ok, true);
+  assert.equal(toggleLocalMasterKeyForApp(keys[1].keyHash, 'thermophysics', true).ok, true);
+  assert.equal(toggleLocalMasterKeyForApp(keys[2].keyHash, 'thermophysics', true).ok, true);
+
+  // 4-й мастер в ТФ должен отклоняться, но в ТГУ и Экологии места ещё есть
+  const fourthTf = toggleLocalMasterKeyForApp(keys[3].keyHash, 'thermophysics', true);
+  assert.equal(fourthTf.ok, false);
+  assert.equal(getLocalMasterKeyHashesForApp('thermophysics').length, 3);
+  assert.equal(getLocalMasterKeyHashesForApp('tgu').length, 1);
+  assert.equal(getLocalMasterKeyHashesForApp('ecology').length, 0);
+
+  // Проверяем независимость при установке массива мастер-ключей для Экологии
+  setLocalMasterKeysForApp('ecology', [keys[1].keyHash, keys[2].keyHash, keys[3].keyHash]);
+  assert.equal(getLocalMasterKeyHashesForApp('ecology').length, 3);
+  assert.equal(getLocalMasterKeyHashesForApp('thermophysics').length, 3);
+  assert.equal(getLocalMasterKeyHashesForApp('tgu').length, 1);
+
+  // Активируем keys[0] в ТФ -> мастер; в ЭКО -> обычный ключ (не мастер!)
+  await activateUnifiedLicense(keys[0].keyCode, 'thermophysics');
+  assert.equal(isMasterLicenseActiveForApp('thermophysics'), true);
+  await activateUnifiedLicense(keys[0].keyCode, 'ecology');
+  assert.equal(isMasterLicenseActiveForApp('ecology'), false);
+});
+
+test('Валидация контактов лицензии (Telegram и телефон)', () => {
+  assert.equal(normalizeLicenseTelegram('https://t.me/test_user_99?start=1'), '@test_user_99');
+  assert.equal(normalizeLicenseTelegram('t.me/my_nick'), '@my_nick');
+  assert.equal(normalizeLicenseTelegram(''), '');
+  assert.equal(normalizeLicenseTelegram('javascript:alert(1)'), null);
+  assert.equal(getSafeLicenseTelegramUrl('@my_nick'), 'https://t.me/my_nick');
+  assert.equal(getSafeLicenseTelegramUrl('ab'), null);
+
+  assert.equal(normalizeLicensePhone('+375291112233'), '+375 (29) 111-22-33');
+  assert.equal(normalizeLicensePhone('89161234567'), '+7 (916) 123-45-67');
+  assert.equal(normalizeLicensePhone(''), '');
+  assert.equal(normalizeLicensePhone('123'), null);
+  assert.equal(getSafeTelHref('+375 (29) 111-22-33'), 'tel:+375291112233');
+
+  const ok = validateLicenseContacts({ telegram: 'user_ok', phone: '+375 33 555 44 11' });
+  assert.equal(ok.ok, true);
+  assert.equal(ok.telegram, '@user_ok');
+  assert.equal(ok.phone, '+375 (33) 555-44-11');
+
+  const badTg = validateLicenseContacts({ telegram: 'bad user!', phone: '' });
+  assert.equal(badTg.ok, false);
+  assert.ok(badTg.error);
+
+  const badPhone = validateLicenseContacts({ telegram: '@valid_tg', phone: '12' });
+  assert.equal(badPhone.ok, false);
+  assert.ok(badPhone.error);
+});
+
+test('Заявки на изменение расчёта (change_requests): создание, валидация, смена статуса и удаление', async () => {
+  installMemoryLocalStorage();
+
+  await assert.rejects(() =>
+    submitChangeRequest({
+      appId: 'tgu',
+      requesterName: '   ',
+      message: 'Поменять вариант расчёта',
+    })
+  );
+  await assert.rejects(() =>
+    submitChangeRequest({
+      appId: 'thermophysics',
+      requesterName: 'Иван',
+      message: 'нет',
+    })
+  );
+  await assert.rejects(() =>
+    submitChangeRequest({
+      appId: 'ecology',
+      requesterName: 'Ольга',
+      telegram: 'invalid handle!',
+      message: 'Прошу открыть второй расчёт',
+    })
+  );
+
+  const req = await submitChangeRequest({
+    appId: 'thermophysics',
+    requesterName: 'Ковалёв Дмитрий',
+    telegram: 't.me/kovalev_dm',
+    phone: '+375297778899',
+    keyHash: 'a'.repeat(64),
+    keyPreview: 'UNI-1234-****',
+    message: 'Прошу сбросить фиксацию варианта и открыть ТФ-2',
+    requestedCalculations: ['thermophysics_1', 'thermophysics_2'],
+  });
+
+  assert.equal(req.appId, 'thermophysics');
+  assert.equal(req.appLabel, 'Теплофизика');
+  assert.equal(req.telegram, '@kovalev_dm');
+  assert.equal(req.phone, '+375 (29) 777-88-99');
+  assert.equal(req.status, 'new');
+
+  let list = getLocalChangeRequests();
+  assert.equal(list.length, 1);
+  assert.equal(list[0].id, req.id);
+
+  updateLocalChangeRequestStatus(req.id, 'resolved', 'Сбросили фиксацию, ТФ-2 открыт');
+  list = getLocalChangeRequests();
+  assert.equal(list[0].status, 'resolved');
+  assert.equal(list[0].adminComment, 'Сбросили фиксацию, ТФ-2 открыт');
+  assert.ok(list[0].resolvedAt);
+
+  deleteLocalChangeRequest(req.id);
+  assert.equal(getLocalChangeRequests().length, 0);
+});
+
+test('Экспорт реестра лицензий в Excel (.xlsx) с контактами, 5 расчётами и мастер-приложениями', async () => {
+  installMemoryLocalStorage();
+
+  const u1 = await createUnifiedLicenseLocal({
+    ownerName: 'Новиков Сергей',
+    telegram: '@novikov_tg',
+    phone: '+375441234567',
+    notes: 'Полный доступ',
+    enabledCalculations: getPresetCalculations('all'),
+    masterApps: ['thermophysics', 'tgu'],
+  });
+
+  const buffer = await buildLicensesRegistryBuffer([u1]);
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(buffer);
+
+  const ws = wb.getWorksheet('Реестр лицензий');
+  assert.ok(ws, 'Должен присутствовать лист «Реестр лицензий»');
+
+  const headerValues = ws!.getRow(1).values as unknown[];
+  assert.ok(headerValues.includes('Telegram'));
+  assert.ok(headerValues.includes('Телефон'));
+  assert.ok(headerValues.includes('ТФ-1 (Шифр)'));
+  assert.ok(headerValues.includes('ТГУ'));
+  assert.ok(headerValues.includes('Мастер-доступ'));
+
+  const dataRow = ws!.getRow(2).values as unknown[];
+  assert.ok(dataRow.includes('Новиков Сергей'));
+  assert.ok(dataRow.includes('@novikov_tg'));
+  assert.ok(dataRow.includes('+375 (44) 123-45-67'));
+  assert.ok(dataRow.includes(u1.keyCode));
+  assert.ok(dataRow.includes('Теплофизика, ТГУ'));
+});
+
+test('Структурированные изменения в заявке (sanitizeRequestedChanges) и авто-применение к ТГУ', async () => {
+  installMemoryLocalStorage();
+
+  // 1. Валидация и обрезка sanitizeRequestedChanges (максимум 10 позиций)
+  const rawItems = Array.from({ length: 14 }, (_, idx) => ({
+    fieldKey: `k_${idx}`,
+    fieldLabel: `  Параметр ${idx}  `,
+    currentValue: `  Было ${idx}  `,
+    targetValue: idx === 2 ? '   ' : `  Надо ${idx}  `,
+  }));
+  const sanitized = sanitizeRequestedChanges(rawItems);
+  assert.equal(sanitized.length, 10);
+  assert.equal(sanitized[0].fieldLabel, 'Параметр 0');
+  assert.equal(sanitized[0].currentValue, 'Было 0');
+  assert.equal(sanitized[0].targetValue, 'Надо 0');
+  // Позиция без targetValue должна быть пропущена
+  assert.ok(!sanitized.some((i) => i.fieldKey === 'k_2'));
+
+  // 2. Подача заявки только с указанными параметрами (message формируется автоматически)
+  const req = await submitChangeRequest({
+    appId: 'tgu',
+    requesterName: 'Орлов Максим',
+    message: '',
+    requestedChanges: [
+      {
+        fieldKey: 'fuelCode',
+        fieldLabel: 'Вариант топлива (00–46)',
+        currentValue: '31',
+        targetValue: '05 (Донецкий АШ)',
+      },
+      {
+        fieldKey: 'loadRatio',
+        fieldLabel: 'Нагрузка котла β',
+        currentValue: '1.0',
+        targetValue: '0.85',
+      },
+      {
+        fieldKey: 'exitGasTempC',
+        fieldLabel: 'Температура уходящих газов ϑ_ух',
+        currentValue: '140 °C',
+        targetValue: '155 °C',
+      },
+      {
+        fieldKey: 'economizerPipeLengthMm',
+        fieldLabel: 'Длина чугунной трубы ВТИ',
+        currentValue: '2000 мм',
+        targetValue: '2500 мм',
+      },
+      {
+        fieldKey: 'unlock',
+        fieldLabel: 'Снять фиксацию варианта',
+        currentValue: 'Зафиксирован',
+        targetValue: 'Разрешить выбор нового варианта',
+      },
+    ],
+  });
+  assert.equal(req.requestedChanges?.length, 5);
+  assert.ok(req.message.includes('Вариант топлива'));
+
+  // 3. Автоматическое применение изменений к TguCourseworkInput
+  const baseTgu = { ...DEFAULT_TGU_SARATOV_MOSCOW_INPUT, boilerId: 'kv-gm-10' }; // газомазутный КВ-ГМ-10
+  const applied = applyRequestedChangesToTguInput(baseTgu, req.requestedChanges);
+  assert.equal(applied.hasParamPatch, true);
+  assert.equal(applied.shouldUnlock, true);
+  assert.equal(applied.nextInput.fuelCode, '05');
+  assert.notEqual(
+    applied.nextInput.boilerId,
+    baseTgu.boilerId,
+    'При смене газа на уголь должен подбираться совместимый котёл'
+  );
+  assert.equal(applied.nextInput.loadRatio, 0.85);
+  assert.equal(applied.nextInput.exitGasTempC, 155);
+  assert.equal(applied.nextInput.economizerPipeLengthMm, 2500);
+  assert.ok(applied.diffs.some((d) => d.fieldLabel.includes('Топливо')));
+  assert.ok(applied.diffs.some((d) => d.fieldLabel.includes('Фиксация')));
+
+  // 4. Сопоставление заявки с лицензией (по keyHash, keyPreview и имени)
+  const u = await createUnifiedLicenseLocal({
+    ownerName: 'Орлов Максим',
+    enabledCalculations: getPresetCalculations('tgu'),
+  });
+  assert.equal(
+    doesRequestMatchLicenseRecords(
+      { ...req, keyHash: u.keyHash, keyPreview: undefined },
+      [u]
+    ),
+    true
+  );
+  assert.equal(
+    doesRequestMatchLicenseRecords(
+      { ...req, keyHash: undefined, keyPreview: u.keyHash.slice(0, 8) },
+      [u]
+    ),
+    true
+  );
+  assert.equal(
+    doesRequestMatchLicenseRecords(
+      { ...req, keyHash: undefined, keyPreview: undefined, requesterName: 'орлов максим' },
+      [u],
+      u.ownerName
+    ),
+    true
+  );
+});
+
+test('История изменений лицензий (recordLicenseChangeHistory) и настройки уведомлений', async () => {
+  installMemoryLocalStorage();
+
+  const entry = await recordLicenseChangeHistory({
+    keyHash: 'b'.repeat(64),
+    keyPreview: 'UNI-AAAA-****',
+    ownerName: 'Волкова Елена',
+    appId: 'tgu',
+    actionType: 'request_applied',
+    changes: [
+      { fieldLabel: 'Топливо (ТГУ)', oldValue: '31 — Саратов — Москва', newValue: '35 — Уренгой' },
+      { fieldLabel: 'Нагрузка β', oldValue: '1.0', newValue: '0.9' },
+    ],
+    comment: 'Применено по запросу',
+  });
+
+  const hist = getLocalChangeHistory();
+  assert.equal(hist.length, 1);
+  assert.equal(hist[0].id, entry.id);
+  assert.equal(hist[0].changes.length, 2);
+
+  deleteLocalChangeHistoryEntry(entry.id);
+  assert.equal(getLocalChangeHistory().length, 0);
+
+  // Санитизация настроек уведомлений
+  const sanitized = sanitizeAdminNotificationSettings({
+    emailNotifyEnabled: true,
+    adminEmail: '  vladautodesk2024@gmail.com  ',
+    webhookNotifyEnabled: true,
+    webhookUrl: 'http://insecure.example.com/hook',
+    telegramBotToken: ' 123:TOKEN ',
+    telegramChatId: ' 998877 ',
+  });
+  assert.equal(sanitized.adminEmail, 'vladautodesk2024@gmail.com');
+  assert.equal(sanitized.webhookNotifyEnabled, false, 'Не-https webhook должен отклоняться');
+  assert.equal(sanitized.webhookUrl, '');
+  assert.equal(sanitized.telegramBotToken, '123:TOKEN');
+  assert.equal(sanitized.telegramChatId, '998877');
+
+  // Дедупликация уведомлений
+  assert.equal(hasRequestBeenNotified('req_123'), false);
+  assert.equal(markRequestNotified('req_123'), true);
+  assert.equal(hasRequestBeenNotified('req_123'), true);
+  assert.equal(markRequestNotified('req_123'), false);
+});

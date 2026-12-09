@@ -1,8 +1,12 @@
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
- * Скрытая панель администратора для управления лицензиями (Шифр + Подвал)
- * и удалённого редактирования любых параметров расчёта пользователей в реальном времени.
+ * Скрытая панель администратора для единой системы лицензирования:
+ * - Единые ключи (UNI-...) с гранулярными правами на 5 расчётов (Теплофизика 1/2, Экология 1/2, ТГУ)
+ * - Обратная совместимость со старыми ключами C-/B-/E/TGU-
+ * - До 3 независимых мастер-лицензий на каждое из 3 приложений
+ * - Контакты пользователей (Telegram, телефон), выгрузка реестра в Excel (.xlsx)
+ * - Вкладка входящих заявок на изменение доступа (change_requests)
  * Пароль входа: Vl192837465
  */
 
@@ -41,6 +45,17 @@ import {
   Crown,
   Archive,
   ArchiveRestore,
+  Download,
+  MessageSquare,
+  AtSign,
+  Phone,
+  ShieldCheck,
+  History,
+  BellRing,
+  ArrowRight,
+  Wand2,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import {
   auth,
@@ -59,7 +74,6 @@ import {
   LicenseScope,
   LicenseSubject,
   CURRENT_APP_SUBJECT,
-  MAX_MASTER_KEYS_PER_SUBJECT,
   SUBJECT_LIST,
   SUBJECTS_INFO,
   isSingleKeySubject,
@@ -68,8 +82,6 @@ import {
   createLocalLicensePair,
   upsertLocalAdminLicense,
   deleteLocalAdminLicense,
-  setLocalMasterKeysForSubject,
-  toggleLocalMasterKey,
   setLocalPairArchived,
   formatBasementPreview,
   subscribeLicenseChanges,
@@ -80,12 +92,63 @@ import {
   seedBuiltInLicensesCloud,
   setLicensesActiveCloud,
   setLicensesArchivedCloud,
-  setMasterKeysForSubjectCloud,
-  toggleMasterKeyCloud,
   updateLicenseOwnerCloud,
   updateLicenseParamsCloud,
   deleteLicensesCloud,
 } from '../logic/firebaseLicense';
+import {
+  ALL_CALCULATION_KEYS,
+  APP_DEFINITIONS,
+  APP_LIST,
+  AppId,
+  CALCULATION_DEFINITIONS,
+  CURRENT_APP_ID,
+  CalculationKey,
+  ChangeRequestRecord,
+  ChangeRequestStatus,
+  EnabledCalculationsMap,
+  HISTORY_ACTION_LABELS,
+  LicenseChangeHistoryDiffItem,
+  LicenseChangeHistoryEntry,
+  LicensePresetId,
+  MAX_MASTER_KEYS_PER_APP,
+  applyRequestedChangesToTguInput,
+  createUnifiedLicenseCloud,
+  createUnifiedLicenseLocal,
+  deleteChangeHistoryEntryCloud,
+  deleteChangeRequestCloud,
+  deleteLocalChangeHistoryEntry,
+  deleteLocalChangeRequest,
+  diffEnabledCalculations,
+  diffTguInputs,
+  doesRequestMatchLicenseRecords,
+  exportLicensesRegistryToExcel,
+  formatCalculationsSummary,
+  getAppsCoveredByLicense,
+  getLocalChangeHistory,
+  getLocalChangeRequests,
+  getPresetCalculations,
+  getSafeLicenseTelegramUrl,
+  getSafeTelHref,
+  hasAnyAccessForApp,
+  isMasterForApp,
+  normalizeEnabledCalculations,
+  normalizeMasterApps,
+  recordLicenseChangeHistory,
+  setLocalMasterKeysForApp,
+  setMasterKeysForAppCloud,
+  subscribeAdminChangeHistoryCloud,
+  subscribeAdminChangeRequestsCloud,
+  subscribeLocalChangeHistoryChanges,
+  subscribeLocalChangeRequestChanges,
+  toggleLocalMasterKeyForApp,
+  toggleMasterKeyForAppCloud,
+  updateChangeRequestStatusCloud,
+  updateLicenseCalculationsCloud,
+  updateLicensePermissionsAndContactsCloud,
+  updateLocalChangeRequestStatus,
+  validateLicenseContacts,
+} from '../licensing';
 import {
   DecodedCipher,
   CalculationOverrides,
@@ -98,6 +161,12 @@ import {
   parseTaskCipher,
   formatCipherString,
 } from '../logic/decodeCipher';
+import {
+  TguCourseworkInput,
+  DEFAULT_TGU_SARATOV_MOSCOW_INPUT,
+} from '../logic/tguCalculations';
+import { TGU_FUEL_VARIANTS } from '../data/tguFuels';
+import { TGU_BOILERS_CATALOG } from '../data/tguBoilers';
 import { calculateCoursework } from '../logic/calculations';
 import { BUILDING_TYPES, BuildingTypeId } from '../data/buildingTypes';
 import { CITIES_DATA } from '../data/climate';
@@ -114,8 +183,19 @@ import { VaporBarrierEditor } from './VaporBarrierEditor';
 import { CalculationOverridesEditor } from './CalculationOverridesEditor';
 import { BASEMENT_OVERRIDE_KEYS } from './BasementCalculator';
 import { AdminCreatorContactCard } from './AdminCreatorContactCard';
+import { AdminNotificationSettingsCard } from './AdminNotificationSettingsCard';
+import { AdminChangeRequestsPanel } from './AdminChangeRequestsPanel';
+import { AdminChangeHistoryPanel } from './AdminChangeHistoryPanel';
+import { AdminPermissionsModal } from './AdminPermissionsModal';
 
 const ADMIN_SESSION_KEY = 'teplofiz_admin_unlocked_v1';
+
+const CREATE_PRESETS: Array<{ id: Exclude<LicensePresetId, 'custom'>; label: string }> = [
+  { id: 'thermophysics', label: 'Теплофизика' },
+  { id: 'ecology', label: 'Экология' },
+  { id: 'tgu', label: 'ТГУ' },
+  { id: 'all', label: 'Всё сразу' },
+];
 
 export interface AdminWorkspaceEditRequest {
   ownerName: string;
@@ -139,16 +219,31 @@ interface AdminLicensesTabProps {
 
 interface LicensePairGroup {
   pairId: string;
+  isUnified: boolean;
   subject: LicenseSubject;
   ownerName: string;
+  telegram: string;
+  phone: string;
   notes: string;
   isBuiltIn: boolean;
   isMaster: boolean;
-  masterCount: number;
+  masterApps: AppId[];
+  enabledCalculations: EnabledCalculationsMap;
   archived: boolean;
   createdAt: string | null;
   cipher?: ManagedLicenseRecord;
   basement?: ManagedLicenseRecord;
+}
+
+function getAppBadgeClasses(appId: AppId): string {
+  switch (appId) {
+    case 'tgu':
+      return 'bg-orange-500/15 text-orange-300 border-orange-500/40';
+    case 'ecology':
+      return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40';
+    default:
+      return 'bg-sky-500/15 text-sky-300 border-sky-500/40';
+  }
 }
 
 function getSubjectBadgeClasses(subject: LicenseSubject): string {
@@ -193,6 +288,86 @@ function formatDateShort(iso?: string | null): string {
     hour: '2-digit',
     minute: '2-digit',
   });
+}
+
+function isTguSnapshot(val: unknown): val is TguCourseworkInput {
+  return Boolean(
+    val &&
+      typeof val === 'object' &&
+      'fuelCode' in val &&
+      'boilerId' in val &&
+      typeof (val as TguCourseworkInput).fuelCode === 'string' &&
+      typeof (val as TguCourseworkInput).boilerId === 'string'
+  );
+}
+
+function formatTguVariantPreview(inp: TguCourseworkInput): string {
+  const boilerName =
+    TGU_BOILERS_CATALOG.find((b) => b.id === inp.boilerId)?.name || inp.boilerId;
+  return `Шифр ${inp.fuelCode} · ${boilerName} (β=${inp.loadRatio}, ϑух=${inp.exitGasTempC}°C)`;
+}
+
+function resolveRecordAppId(rec: ManagedLicenseRecord): AppId {
+  const calcs = normalizeEnabledCalculations(rec.enabledCalculations, {
+    subject: rec.subject,
+    scope: rec.scope,
+    keyCode: rec.keyCode,
+    pairId: rec.pairId,
+  });
+  if (rec.subject === 'tgu' || (calcs.tgu_1 && !calcs.thermophysics_1 && !calcs.ecology_1)) {
+    return 'tgu';
+  }
+  if (
+    rec.subject === 'ecology' ||
+    ((calcs.ecology_1 || calcs.ecology_2) && !calcs.thermophysics_1 && !calcs.tgu_1)
+  ) {
+    return 'ecology';
+  }
+  return 'thermophysics';
+}
+
+function diffThermophysicsCipher(
+  prev: DecodedCipher,
+  next: DecodedCipher
+): LicenseChangeHistoryDiffItem[] {
+  const diffs: LicenseChangeHistoryDiffItem[] = [];
+  if (prev.rawCipher !== next.rawCipher) {
+    diffs.push({
+      fieldLabel: 'Шифр задания',
+      oldValue: prev.rawCipher || '—',
+      newValue: next.rawCipher || '—',
+    });
+  }
+  if (prev.cityCode !== next.cityCode) {
+    diffs.push({ fieldLabel: 'Город', oldValue: prev.cityCode, newValue: next.cityCode });
+  }
+  if (prev.floorsCount !== next.floorsCount) {
+    diffs.push({
+      fieldLabel: 'Этажность',
+      oldValue: String(prev.floorsCount),
+      newValue: String(next.floorsCount),
+    });
+  }
+  if (prev.wallCode !== next.wallCode) {
+    diffs.push({ fieldLabel: 'Стена', oldValue: prev.wallCode, newValue: next.wallCode });
+  }
+  if (prev.roofCode !== next.roofCode) {
+    diffs.push({ fieldLabel: 'Покрытие', oldValue: prev.roofCode, newValue: next.roofCode });
+  }
+  if (prev.basementCode !== next.basementCode) {
+    diffs.push({ fieldLabel: 'ПТП', oldValue: prev.basementCode, newValue: next.basementCode });
+  }
+  if (prev.insulationCode !== next.insulationCode) {
+    diffs.push({
+      fieldLabel: 'Утеплитель',
+      oldValue: prev.insulationCode,
+      newValue: next.insulationCode,
+    });
+  }
+  if (prev.windowCode !== next.windowCode) {
+    diffs.push({ fieldLabel: 'Окно', oldValue: prev.windowCode, newValue: next.windowCode });
+  }
+  return diffs.slice(0, 15);
 }
 
 function formatFirestoreErrorForUi(err: unknown, fallback: string): string {
@@ -246,6 +421,9 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
   const [showPassword, setShowPassword] = useState(false);
   const [passwordError, setPasswordError] = useState<string | null>(null);
 
+  // Вкладки панели: Реестр лицензий | Заявки на изменение | История изменений
+  const [adminSection, setAdminSection] = useState<'registry' | 'requests' | 'history'>('registry');
+
   // Firebase Auth state
   const [fbUser, setFbUser] = useState<User | null>(() => auth?.currentUser ?? null);
   const [isAuthBusy, setIsAuthBusy] = useState(false);
@@ -259,40 +437,74 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
   );
   const [isLoadingCloud, setIsLoadingCloud] = useState(false);
 
-  // Create pair form
+  // Change requests & history data
+  const [cloudChangeRequests, setCloudChangeRequests] = useState<ChangeRequestRecord[]>([]);
+  const [localChangeRequests, setLocalChangeRequests] = useState<ChangeRequestRecord[]>(() =>
+    getLocalChangeRequests()
+  );
+  const [cloudHistory, setCloudHistory] = useState<LicenseChangeHistoryEntry[]>([]);
+  const [localHistory, setLocalHistory] = useState<LicenseChangeHistoryEntry[]>(() =>
+    getLocalChangeHistory()
+  );
+  const [expandedHistoryPairIds, setExpandedHistoryPairIds] = useState<Record<string, boolean>>({});
+
+  // Create key form (Единый ключ по умолчанию + опция старого формата)
+  const [createMode, setCreateMode] = useState<'unified' | 'legacy'>('unified');
   const [newPairSubject, setNewPairSubject] = useState<LicenseSubject>(CURRENT_APP_SUBJECT);
   const [newOwnerName, setNewOwnerName] = useState('');
+  const [newOwnerTelegram, setNewOwnerTelegram] = useState('');
+  const [newOwnerPhone, setNewOwnerPhone] = useState('');
   const [newOwnerNotes, setNewOwnerNotes] = useState('');
+  const [newEnabledCalculations, setNewEnabledCalculations] = useState<EnabledCalculationsMap>(() =>
+    getPresetCalculations(CURRENT_APP_ID)
+  );
   const [isCreating, setIsCreating] = useState(false);
   const [lastCreatedPair, setLastCreatedPair] = useState<{
+    isUnified: boolean;
     ownerName: string;
+    telegram?: string;
+    phone?: string;
     subject: LicenseSubject;
     cipherCode: string;
     basementCode?: string;
+    enabledCalculations?: EnabledCalculationsMap;
     mode: 'cloud' | 'local';
   } | null>(null);
 
   // Search / filter / UI state
   const [searchQuery, setSearchQuery] = useState('');
   const [archiveView, setArchiveView] = useState<'main' | 'archive'>('main');
-  const [subjectFilter, setSubjectFilter] = useState<'all' | LicenseSubject>('all');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'disabled' | 'locked'>('all');
+  const [appFilter, setAppFilter] = useState<'all' | AppId>('all');
+  const [statusFilter, setStatusFilter] = useState<
+    'all' | 'active' | 'disabled' | 'locked' | 'with_requests'
+  >('all');
   const [revealedKeys, setRevealedKeys] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [confirmDeletePairId, setConfirmDeletePairId] = useState<string | null>(null);
   const [busyHash, setBusyHash] = useState<string | null>(null);
   const [isUpdatingMaster, setIsUpdatingMaster] = useState(false);
   const [isSeeding, setIsSeeding] = useState(false);
+  const [isExportingExcel, setIsExportingExcel] = useState(false);
 
-  // Inline rename owner
+  // Inline rename owner & contacts
   const [renamingPairId, setRenamingPairId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
   const [renameNotes, setRenameNotes] = useState('');
+  const [renameTelegram, setRenameTelegram] = useState('');
+  const [renamePhone, setRenamePhone] = useState('');
 
-  // Parameter Editor modal state
+  // Permissions & contacts modal
+  const [permissionsRecord, setPermissionsRecord] = useState<ManagedLicenseRecord | null>(null);
+
+  // Parameter Editor modal state (Теплофизика / Подвал / ТГУ)
   const [editingRecord, setEditingRecord] = useState<ManagedLicenseRecord | null>(null);
   const [editingCipher, setEditingCipher] = useState<DecodedCipher>(PDF_REFERENCE_CIPHER);
   const [editingBasementOv, setEditingBasementOv] = useState<Partial<CalculationOverrides>>({});
+  const [editingIsTgu, setEditingIsTgu] = useState<boolean>(false);
+  const [editingTguInput, setEditingTguInput] = useState<TguCourseworkInput>(
+    DEFAULT_TGU_SARATOV_MOSCOW_INPUT
+  );
+  const [editingFromRequestId, setEditingFromRequestId] = useState<string | null>(null);
   const [editingLocked, setEditingLocked] = useState<boolean>(true);
   const [editingCitySearch, setEditingCitySearch] = useState('');
   const [isSavingParams, setIsSavingParams] = useState(false);
@@ -301,6 +513,13 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
   const isCloudAdmin = isSignedInAdmin(fbUser);
   const activeMode: 'cloud' | 'local' = isCloudAdmin ? 'cloud' : 'local';
   const records = isCloudAdmin ? cloudLicenses : localLicenses;
+  const changeRequests = isCloudAdmin ? cloudChangeRequests : localChangeRequests;
+  const changeHistory = isCloudAdmin ? cloudHistory : localHistory;
+
+  const newRequestsCount = useMemo(
+    () => changeRequests.filter((r) => r.status === 'new').length,
+    [changeRequests]
+  );
 
   const notify = (msg: string) => {
     if (onNotify) onNotify(msg);
@@ -321,6 +540,20 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
     const refresh = () => setLocalLicenses(getAllLocalManagedLicenses());
     refresh();
     return subscribeLicenseChanges(refresh);
+  }, []);
+
+  // Локальные заявки на изменение обновляются при событиях
+  useEffect(() => {
+    const refreshReq = () => setLocalChangeRequests(getLocalChangeRequests());
+    refreshReq();
+    return subscribeLocalChangeRequestChanges(refreshReq);
+  }, []);
+
+  // Локальный журнал истории изменений
+  useEffect(() => {
+    const refreshHist = () => setLocalHistory(getLocalChangeHistory());
+    refreshHist();
+    return subscribeLocalChangeHistoryChanges(refreshHist);
   }, []);
 
   // Облачная подписка при входе администратора через Google
@@ -345,6 +578,40 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
     return unsub;
   }, [isUnlocked, isCloudAdmin]);
 
+  // Облачная подписка на заявки пользователей
+  useEffect(() => {
+    if (!isUnlocked || !isCloudAdmin) {
+      setCloudChangeRequests([]);
+      return;
+    }
+    const unsub = subscribeAdminChangeRequestsCloud(
+      (reqs) => {
+        setCloudChangeRequests(reqs);
+      },
+      (err) => {
+        setCloudError(formatFirestoreErrorForUi(err, 'Ошибка загрузки заявок из Firestore'));
+      }
+    );
+    return unsub;
+  }, [isUnlocked, isCloudAdmin]);
+
+  // Облачная подписка на журнал истории изменений
+  useEffect(() => {
+    if (!isUnlocked || !isCloudAdmin) {
+      setCloudHistory([]);
+      return;
+    }
+    const unsub = subscribeAdminChangeHistoryCloud(
+      (entries) => {
+        setCloudHistory(entries);
+      },
+      (err) => {
+        setCloudError(formatFirestoreErrorForUi(err, 'Ошибка загрузки истории изменений из Firestore'));
+      }
+    );
+    return unsub;
+  }, [isUnlocked, isCloudAdmin]);
+
   const handleUnlockSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (verifyAdminPanelPassword(passwordInput)) {
@@ -364,6 +631,7 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
   const handleLockPanel = () => {
     setIsUnlocked(false);
     setEditingRecord(null);
+    setPermissionsRecord(null);
     try {
       sessionStorage.removeItem(ADMIN_SESSION_KEY);
     } catch {
@@ -422,6 +690,22 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
     }
   };
 
+  const handleExportExcel = async () => {
+    if (records.length === 0) {
+      notify('В реестре пока нет лицензий для выгрузки.');
+      return;
+    }
+    setIsExportingExcel(true);
+    try {
+      await exportLicensesRegistryToExcel(records);
+      notify(`Реестр лицензий выгружен в Excel (${records.length} шт.).`);
+    } catch (err) {
+      setCloudError(formatFirestoreErrorForUi(err, 'Ошибка экспорта реестра в Excel'));
+    } finally {
+      setIsExportingExcel(false);
+    }
+  };
+
   const copyText = async (id: string, text: string) => {
     try {
       await navigator.clipboard.writeText(text);
@@ -432,10 +716,82 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
     }
   };
 
-  const handleCreatePair = async (e: React.FormEvent) => {
+  const handleCreateLicense = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanName = newOwnerName.trim();
     if (!cleanName) return;
+
+    if (createMode === 'unified') {
+      const selectedCount = ALL_CALCULATION_KEYS.filter((k) => newEnabledCalculations[k]).length;
+      if (selectedCount === 0) {
+        setCloudError('Выберите хотя бы один расчёт из списка для единого ключа.');
+        return;
+      }
+      const contactsCheck = validateLicenseContacts({
+        telegram: newOwnerTelegram,
+        phone: newOwnerPhone,
+      });
+      if (!contactsCheck.ok) {
+        setCloudError(contactsCheck.error || 'Проверьте формат Telegram или телефона.');
+        return;
+      }
+
+      setIsCreating(true);
+      setCloudError(null);
+      try {
+        if (isCloudAdmin) {
+          const res = await createUnifiedLicenseCloud({
+            ownerName: cleanName,
+            telegram: contactsCheck.telegram,
+            phone: contactsCheck.phone,
+            notes: newOwnerNotes,
+            enabledCalculations: newEnabledCalculations,
+          });
+          setLastCreatedPair({
+            isUnified: true,
+            ownerName: cleanName,
+            telegram: contactsCheck.telegram,
+            phone: contactsCheck.phone,
+            subject: res.subject,
+            cipherCode: res.keyCode,
+            enabledCalculations: res.enabledCalculations,
+            mode: 'cloud',
+          });
+          notify(`Создан единый облачный ключ для «${cleanName}»!`);
+        } else {
+          const res = await createUnifiedLicenseLocal({
+            ownerName: cleanName,
+            telegram: contactsCheck.telegram,
+            phone: contactsCheck.phone,
+            notes: newOwnerNotes,
+            enabledCalculations: newEnabledCalculations,
+          });
+          setLastCreatedPair({
+            isUnified: true,
+            ownerName: cleanName,
+            telegram: res.telegram,
+            phone: res.phone,
+            subject: res.subject,
+            cipherCode: res.keyCode,
+            enabledCalculations: res.enabledCalculations,
+            mode: 'local',
+          });
+          setLocalLicenses(getAllLocalManagedLicenses());
+          notify(`Создан единый локальный ключ для «${cleanName}».`);
+        }
+        setNewOwnerName('');
+        setNewOwnerTelegram('');
+        setNewOwnerPhone('');
+        setNewOwnerNotes('');
+      } catch (err) {
+        setCloudError(formatFirestoreErrorForUi(err, 'Ошибка создания единого ключа'));
+      } finally {
+        setIsCreating(false);
+      }
+      return;
+    }
+
+    // Legacy pair creation
     setIsCreating(true);
     setCloudError(null);
     const subjLabel = SUBJECTS_INFO[newPairSubject].label;
@@ -444,6 +800,7 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
       if (isCloudAdmin) {
         const res = await createLicensePairCloud(cleanName, newOwnerNotes, newPairSubject);
         setLastCreatedPair({
+          isUnified: false,
           ownerName: cleanName,
           subject: newPairSubject,
           cipherCode: res.cipherCode,
@@ -458,6 +815,7 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
       } else {
         const res = await createLocalLicensePair(cleanName, newOwnerNotes, newPairSubject);
         setLastCreatedPair({
+          isUnified: false,
           ownerName: cleanName,
           subject: newPairSubject,
           cipherCode: res.cipher.keyCode,
@@ -477,6 +835,16 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
       setCloudError(formatFirestoreErrorForUi(err, 'Ошибка создания лицензий'));
     } finally {
       setIsCreating(false);
+    }
+  };
+
+  const writeHistorySafe = async (
+    entryInput: Parameters<typeof recordLicenseChangeHistory>[0]
+  ) => {
+    try {
+      await recordLicenseChangeHistory(entryInput);
+    } catch (err) {
+      setCloudError(formatFirestoreErrorForUi(err, 'Ошибка сохранения записи в историю изменений'));
     }
   };
 
@@ -503,6 +871,22 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
         }
         setLocalLicenses(getAllLocalManagedLicenses());
       }
+      for (const rec of targets) {
+        void writeHistorySafe({
+          keyHash: rec.keyHash,
+          keyPreview: maskKey(rec.keyCode),
+          ownerName: rec.ownerName,
+          appId: resolveRecordAppId(rec),
+          actionType: 'status_changed',
+          changes: [
+            {
+              fieldLabel: 'Статус ключа',
+              oldValue: rec.active ? 'Активна' : 'Отключена',
+              newValue: nextActive ? 'Активна' : 'Отключена',
+            },
+          ],
+        });
+      }
       notify(
         targets.length > 1
           ? nextActive
@@ -519,9 +903,151 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
     }
   };
 
+  const handleToggleCalculationFlag = async (
+    rec: ManagedLicenseRecord,
+    calcKey: CalculationKey
+  ) => {
+    const current = normalizeEnabledCalculations(rec.enabledCalculations, {
+      subject: rec.subject,
+      scope: rec.scope,
+      keyCode: rec.keyCode,
+      pairId: rec.pairId,
+    });
+    const next: EnabledCalculationsMap = {
+      ...current,
+      [calcKey]: !current[calcKey],
+    };
+    setBusyHash(rec.keyHash);
+    setCloudError(null);
+    try {
+      if (isCloudAdmin) {
+        await updateLicenseCalculationsCloud(rec.keyHash, next);
+      } else {
+        const updated: ManagedLicenseRecord = {
+          ...rec,
+          enabledCalculations: next,
+          adminRevision: rec.adminRevision + 1,
+        };
+        upsertLocalAdminLicense(updated);
+        onLocalActiveLicenseUpdated?.(updated);
+        setLocalLicenses(getAllLocalManagedLicenses());
+      }
+      void writeHistorySafe({
+        keyHash: rec.keyHash,
+        keyPreview: maskKey(rec.keyCode),
+        ownerName: rec.ownerName,
+        appId: CALCULATION_DEFINITIONS[calcKey].appId,
+        actionType: 'permissions_updated',
+        changes: [
+          {
+            fieldLabel: `Доступ: ${CALCULATION_DEFINITIONS[calcKey].shortLabel}`,
+            oldValue: current[calcKey] ? 'Вкл.' : 'Откл.',
+            newValue: next[calcKey] ? 'Вкл.' : 'Откл.',
+          },
+        ],
+      });
+      notify(
+        `${CALCULATION_DEFINITIONS[calcKey].shortLabel}: ${
+          next[calcKey] ? 'включён' : 'отключён'
+        } для «${rec.ownerName}».`
+      );
+    } catch (err) {
+      setCloudError(formatFirestoreErrorForUi(err, 'Ошибка обновления прав на расчёт'));
+    } finally {
+      setBusyHash(null);
+    }
+  };
+
+  const handleSavePermissionsAndContacts = async (
+    rec: ManagedLicenseRecord,
+    patch: {
+      ownerName: string;
+      telegram: string;
+      phone: string;
+      notes: string;
+      enabledCalculations: EnabledCalculationsMap;
+    }
+  ) => {
+    setCloudError(null);
+    const prevCalcs = normalizeEnabledCalculations(rec.enabledCalculations, {
+      subject: rec.subject,
+      scope: rec.scope,
+      keyCode: rec.keyCode,
+      pairId: rec.pairId,
+    });
+    const diffs: LicenseChangeHistoryDiffItem[] = diffEnabledCalculations(
+      prevCalcs,
+      patch.enabledCalculations
+    );
+    if (rec.ownerName !== patch.ownerName) {
+      diffs.push({
+        fieldLabel: 'Владелец',
+        oldValue: rec.ownerName || '—',
+        newValue: patch.ownerName || '—',
+      });
+    }
+    if ((rec.telegram || '') !== (patch.telegram || '')) {
+      diffs.push({
+        fieldLabel: 'Telegram',
+        oldValue: rec.telegram || '—',
+        newValue: patch.telegram || '—',
+      });
+    }
+    if ((rec.phone || '') !== (patch.phone || '')) {
+      diffs.push({
+        fieldLabel: 'Телефон',
+        oldValue: rec.phone || '—',
+        newValue: patch.phone || '—',
+      });
+    }
+    if ((rec.notes || '') !== (patch.notes || '')) {
+      diffs.push({
+        fieldLabel: 'Заметка',
+        oldValue: rec.notes || '—',
+        newValue: patch.notes || '—',
+      });
+    }
+
+    if (isCloudAdmin) {
+      await updateLicensePermissionsAndContactsCloud(rec.keyHash, patch);
+    } else {
+      const updated: ManagedLicenseRecord = {
+        ...rec,
+        ownerName: patch.ownerName,
+        telegram: patch.telegram,
+        phone: patch.phone,
+        notes: patch.notes,
+        enabledCalculations: patch.enabledCalculations,
+        adminRevision: rec.adminRevision + 1,
+      };
+      upsertLocalAdminLicense(updated);
+      onLocalActiveLicenseUpdated?.(updated);
+      setLocalLicenses(getAllLocalManagedLicenses());
+    }
+    if (diffs.length > 0) {
+      void writeHistorySafe({
+        keyHash: rec.keyHash,
+        keyPreview: maskKey(rec.keyCode),
+        ownerName: patch.ownerName,
+        appId: resolveRecordAppId(rec),
+        actionType: 'permissions_updated',
+        changes: diffs,
+      });
+    }
+    notify(`Права и контакты для «${patch.ownerName}» сохранены.`);
+  };
+
   const handleUnlockCipherForRecord = async (rec: ManagedLicenseRecord) => {
     setBusyHash(rec.keyHash);
     setCloudError(null);
+    const prevPreview =
+      rec.rawCipherPreview ||
+      (isTguSnapshot(rec.cipherSnapshot)
+        ? formatTguVariantPreview(rec.cipherSnapshot)
+        : rec.scope === 'cipher'
+        ? rec.cipherSnapshot?.rawCipher || 'Зафиксированный вариант'
+        : formatBasementPreview(rec.basementOverrides)) ||
+      'Зафиксировано';
     try {
       if (isCloudAdmin) {
         await updateLicenseParamsCloud(rec.keyHash, rec.scope, {
@@ -544,9 +1070,23 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
         onLocalActiveLicenseUpdated?.(updated);
         setLocalLicenses(getAllLocalManagedLicenses());
       }
+      void writeHistorySafe({
+        keyHash: rec.keyHash,
+        keyPreview: maskKey(rec.keyCode),
+        ownerName: rec.ownerName,
+        appId: resolveRecordAppId(rec),
+        actionType: 'unlocked',
+        changes: [
+          {
+            fieldLabel: 'Фиксация варианта',
+            oldValue: prevPreview,
+            newValue: 'Снята (можно выбрать новый)',
+          },
+        ],
+      });
       notify(
         rec.scope === 'cipher'
-          ? `Фиксация шифра для «${rec.ownerName}» снята — пользователь может выбрать новый шифр.`
+          ? `Фиксация шифра/варианта для «${rec.ownerName}» снята.`
           : `Фиксация подвала для «${rec.ownerName}» снята.`
       );
     } catch (err) {
@@ -579,25 +1119,44 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
     }
   };
 
-  const handleSetMasterKeysForSubject = async (
-    subject: LicenseSubject,
-    targetHashes: string[]
-  ) => {
+  const handleSetMasterKeysForApp = async (appId: AppId, targetHashes: string[]) => {
     setIsUpdatingMaster(true);
-    setBusyHash(`master-${subject}`);
+    setBusyHash(`master-${appId}`);
     setCloudError(null);
-    const subjLabel = SUBJECTS_INFO[subject].label;
+    const appLabel = APP_DEFINITIONS[appId].label;
+    const prevSet = new Set(masterKeysByApp[appId].map((m) => m.keyHash));
+    const nextSet = new Set(targetHashes);
     try {
       if (isCloudAdmin) {
-        await setMasterKeysForSubjectCloud(records, subject, targetHashes);
+        await setMasterKeysForAppCloud(records, appId, targetHashes);
       } else {
-        setLocalMasterKeysForSubject(subject, targetHashes);
+        setLocalMasterKeysForApp(appId, targetHashes);
         setLocalLicenses(getAllLocalManagedLicenses());
+      }
+      for (const rec of records) {
+        const wasMaster = prevSet.has(rec.keyHash);
+        const nowMaster = nextSet.has(rec.keyHash);
+        if (wasMaster !== nowMaster) {
+          void writeHistorySafe({
+            keyHash: rec.keyHash,
+            keyPreview: maskKey(rec.keyCode),
+            ownerName: rec.ownerName,
+            appId,
+            actionType: 'master_changed',
+            changes: [
+              {
+                fieldLabel: `Мастер (${APP_DEFINITIONS[appId].shortLabel})`,
+                oldValue: wasMaster ? 'Да' : 'Нет',
+                newValue: nowMaster ? 'Да' : 'Нет',
+              },
+            ],
+          });
+        }
       }
       notify(
         targetHashes.length > 0
-          ? `Обновлены мастер-ключи для «${subjLabel}» (${targetHashes.length}/${MAX_MASTER_KEYS_PER_SUBJECT}).`
-          : `Все мастер-ключи для «${subjLabel}» сняты.`
+          ? `Обновлены мастер-ключи для «${appLabel}» (${targetHashes.length}/${MAX_MASTER_KEYS_PER_APP}).`
+          : `Все мастер-ключи для «${appLabel}» сняты.`
       );
     } catch (err) {
       setCloudError(formatFirestoreErrorForUi(err, 'Ошибка обновления мастер-ключей'));
@@ -607,28 +1166,43 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
     }
   };
 
-  const handleToggleMasterKey = async (rec: ManagedLicenseRecord) => {
+  const handleToggleMasterKeyForApp = async (rec: ManagedLicenseRecord, appId: AppId) => {
     setIsUpdatingMaster(true);
     setBusyHash(rec.keyHash);
     setCloudError(null);
-    const makeMaster = !rec.isMaster;
+    const makeMaster = !isMasterForApp(rec.masterApps, appId, rec.isMaster, rec.subject);
+    const appLabel = APP_DEFINITIONS[appId].label;
     try {
       if (isCloudAdmin) {
-        await toggleMasterKeyCloud(records, rec.keyHash, makeMaster);
+        await toggleMasterKeyForAppCloud(records, rec.keyHash, appId, makeMaster);
       } else {
-        const res = toggleLocalMasterKey(rec.keyHash, makeMaster);
+        const res = toggleLocalMasterKeyForApp(rec.keyHash, appId, makeMaster);
         if (!res.ok) {
-          setCloudError(res.message || 'Достигнут лимит мастер-ключей (3 на предмет).');
-          notify(res.message || 'Достигнут лимит мастер-ключей (3 на предмет).');
+          const msg = res.message || `Достигнут лимит мастер-ключей (${MAX_MASTER_KEYS_PER_APP} на приложение).`;
+          setCloudError(msg);
+          notify(msg);
           return;
         }
         setLocalLicenses(getAllLocalManagedLicenses());
       }
-      const subjLabel = SUBJECTS_INFO[rec.subject].label;
+      void writeHistorySafe({
+        keyHash: rec.keyHash,
+        keyPreview: maskKey(rec.keyCode),
+        ownerName: rec.ownerName,
+        appId,
+        actionType: 'master_changed',
+        changes: [
+          {
+            fieldLabel: `Мастер (${APP_DEFINITIONS[appId].shortLabel})`,
+            oldValue: makeMaster ? 'Нет' : 'Да',
+            newValue: makeMaster ? 'Да' : 'Нет',
+          },
+        ],
+      });
       notify(
         makeMaster
-          ? `Ключ «${rec.ownerName}» назначен мастер-ключом для «${subjLabel}».`
-          : `Статус мастер-ключа снят с «${rec.ownerName}» (${subjLabel}).`
+          ? `Ключ «${rec.ownerName}» назначен мастер-ключом для «${appLabel}».`
+          : `Статус мастер-ключа для «${appLabel}» снят с «${rec.ownerName}».`
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Ошибка назначения мастер-ключа.';
@@ -655,10 +1229,26 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
         setLocalPairArchived(items, nextArchived);
         setLocalLicenses(getAllLocalManagedLicenses());
       }
+      for (const item of items) {
+        void writeHistorySafe({
+          keyHash: item.keyHash,
+          keyPreview: maskKey(item.keyCode),
+          ownerName: group.ownerName,
+          appId: resolveRecordAppId(item),
+          actionType: 'status_changed',
+          changes: [
+            {
+              fieldLabel: 'Архив',
+              oldValue: group.archived ? 'В архиве' : 'Основной список',
+              newValue: nextArchived ? 'В архиве' : 'Основной список',
+            },
+          ],
+        });
+      }
       notify(
         nextArchived
-          ? `Пара «${group.ownerName}» перенесена в архив (ключи продолжают работать и доступны для правки).`
-          : `Пара «${group.ownerName}» возвращена из архива в основной список.`
+          ? `Запись «${group.ownerName}» перенесена в архив (ключи продолжают работать).`
+          : `Запись «${group.ownerName}» возвращена из архива в основной список.`
       );
     } catch (err) {
       setCloudError(formatFirestoreErrorForUi(err, 'Ошибка перемещения в архив'));
@@ -670,12 +1260,53 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
   const handleSaveRename = async (group: LicensePairGroup) => {
     const clean = renameValue.trim();
     if (!clean) return;
+    const contactsCheck = validateLicenseContacts({
+      telegram: renameTelegram,
+      phone: renamePhone,
+    });
+    if (!contactsCheck.ok) {
+      setCloudError(contactsCheck.error || 'Некорректный формат Telegram или телефона.');
+      return;
+    }
+
+    const diffs: LicenseChangeHistoryDiffItem[] = [];
+    if (group.ownerName !== clean) {
+      diffs.push({ fieldLabel: 'Владелец', oldValue: group.ownerName, newValue: clean });
+    }
+    if ((group.telegram || '') !== (contactsCheck.telegram || '')) {
+      diffs.push({
+        fieldLabel: 'Telegram',
+        oldValue: group.telegram || '—',
+        newValue: contactsCheck.telegram || '—',
+      });
+    }
+    if ((group.phone || '') !== (contactsCheck.phone || '')) {
+      diffs.push({
+        fieldLabel: 'Телефон',
+        oldValue: group.phone || '—',
+        newValue: contactsCheck.phone || '—',
+      });
+    }
+    if ((group.notes || '') !== renameNotes.trim().slice(0, 300)) {
+      diffs.push({
+        fieldLabel: 'Заметка',
+        oldValue: group.notes || '—',
+        newValue: renameNotes.trim().slice(0, 300) || '—',
+      });
+    }
+
     const items = [group.cipher, group.basement].filter(Boolean) as ManagedLicenseRecord[];
     setBusyHash(group.pairId);
     try {
       if (isCloudAdmin) {
         for (const item of items) {
-          await updateLicenseOwnerCloud(item.keyHash, clean, renameNotes);
+          await updateLicenseOwnerCloud(
+            item.keyHash,
+            clean,
+            renameNotes,
+            contactsCheck.telegram,
+            contactsCheck.phone
+          );
         }
       } else {
         for (const item of items) {
@@ -683,43 +1314,429 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
             ...item,
             ownerName: clean,
             notes: renameNotes.trim().slice(0, 300),
+            telegram: contactsCheck.telegram,
+            phone: contactsCheck.phone,
           });
         }
         setLocalLicenses(getAllLocalManagedLicenses());
       }
+      if (diffs.length > 0 && items[0]) {
+        void writeHistorySafe({
+          keyHash: items[0].keyHash,
+          keyPreview: maskKey(items[0].keyCode),
+          ownerName: clean,
+          appId: resolveRecordAppId(items[0]),
+          actionType: 'owner_updated',
+          changes: diffs,
+        });
+      }
       setRenamingPairId(null);
-      notify(`Имя владельца обновлено: «${clean}».`);
+      notify(`Данные владельца обновлены: «${clean}».`);
     } catch (err) {
-      setCloudError(formatFirestoreErrorForUi(err, 'Ошибка переименования владельца'));
+      setCloudError(formatFirestoreErrorForUi(err, 'Ошибка обновления данных владельца'));
     } finally {
       setBusyHash(null);
     }
   };
 
-  // Открытие редактора параметров выбранной лицензии
-  const openParamEditor = (rec: ManagedLicenseRecord) => {
+  const handleUpdateRequestStatus = async (
+    id: string,
+    status: ChangeRequestStatus,
+    adminComment: string
+  ) => {
+    setCloudError(null);
+    try {
+      if (isCloudAdmin) {
+        await updateChangeRequestStatusCloud(id, status, adminComment);
+      } else {
+        updateLocalChangeRequestStatus(id, status, adminComment);
+        setLocalChangeRequests(getLocalChangeRequests());
+      }
+      notify('Статус заявки обновлён.');
+    } catch (err) {
+      setCloudError(formatFirestoreErrorForUi(err, 'Ошибка обновления заявки'));
+    }
+  };
+
+  const handleDeleteChangeRequest = async (id: string) => {
+    setCloudError(null);
+    try {
+      if (isCloudAdmin) {
+        await deleteChangeRequestCloud(id);
+      } else {
+        deleteLocalChangeRequest(id);
+        setLocalChangeRequests(getLocalChangeRequests());
+      }
+      notify('Заявка удалена.');
+    } catch (err) {
+      setCloudError(formatFirestoreErrorForUi(err, 'Ошибка удаления заявки'));
+    }
+  };
+
+  const handleDeleteHistoryEntry = async (id: string) => {
+    setCloudError(null);
+    try {
+      if (isCloudAdmin) {
+        await deleteChangeHistoryEntryCloud(id);
+      } else {
+        deleteLocalChangeHistoryEntry(id);
+        setLocalHistory(getLocalChangeHistory());
+      }
+      notify('Запись удалена из истории.');
+    } catch (err) {
+      setCloudError(formatFirestoreErrorForUi(err, 'Ошибка удаления записи истории'));
+    }
+  };
+
+  const findLinkedRecordForRequest = (
+    req: ChangeRequestRecord
+  ): ManagedLicenseRecord | undefined => {
+    if (req.keyHash) {
+      const exact = records.find((r) => r.keyHash === req.keyHash);
+      if (exact) return exact;
+    }
+    return records.find((r) => doesRequestMatchLicenseRecords(req, [r], r.ownerName));
+  };
+
+  const handleApplyChangeRequest = async (
+    req: ChangeRequestRecord,
+    explicitRecord?: ManagedLicenseRecord
+  ) => {
+    const targetRec = explicitRecord || findLinkedRecordForRequest(req);
+    if (!targetRec) {
+      setCloudError(
+        `Не найдена привязанная лицензия для заявки от «${req.requesterName}». Найдите ключ вручную и отредактируйте параметры.`
+      );
+      return;
+    }
+
+    setBusyHash(targetRec.keyHash);
+    setCloudError(null);
+    try {
+      const diffs: LicenseChangeHistoryDiffItem[] = [];
+      let workingRec: ManagedLicenseRecord = targetRec;
+
+      // 1. Включаем запрошенные расчёты, если они указаны и ещё не включены
+      if (req.requestedCalculations.length > 0) {
+        const currentCalcs = normalizeEnabledCalculations(workingRec.enabledCalculations, {
+          subject: workingRec.subject,
+          scope: workingRec.scope,
+          keyCode: workingRec.keyCode,
+          pairId: workingRec.pairId,
+        });
+        const nextCalcs: EnabledCalculationsMap = { ...currentCalcs };
+        let calcChanged = false;
+        for (const ck of req.requestedCalculations) {
+          if (!nextCalcs[ck]) {
+            nextCalcs[ck] = true;
+            calcChanged = true;
+          }
+        }
+        if (calcChanged) {
+          if (isCloudAdmin) {
+            await updateLicenseCalculationsCloud(workingRec.keyHash, nextCalcs);
+          } else {
+            workingRec = {
+              ...workingRec,
+              enabledCalculations: nextCalcs,
+              adminRevision: workingRec.adminRevision + 1,
+            };
+            upsertLocalAdminLicense(workingRec);
+            onLocalActiveLicenseUpdated?.(workingRec);
+            setLocalLicenses(getAllLocalManagedLicenses());
+          }
+          diffs.push(...diffEnabledCalculations(currentCalcs, nextCalcs));
+        }
+      }
+
+      // 2. Применяем изменения параметров или снятие фиксации
+      const requestedChanges = req.requestedChanges || [];
+      const recCalcs = normalizeEnabledCalculations(workingRec.enabledCalculations, {
+        subject: workingRec.subject,
+        scope: workingRec.scope,
+        keyCode: workingRec.keyCode,
+        pairId: workingRec.pairId,
+      });
+      const isTguTarget =
+        req.appId === 'tgu' ||
+        isTguSnapshot(workingRec.cipherSnapshot) ||
+        workingRec.subject === 'tgu' ||
+        (recCalcs.tgu_1 && !recCalcs.thermophysics_1);
+
+      if (requestedChanges.length > 0) {
+        if (isTguTarget) {
+          const baseTgu: TguCourseworkInput = isTguSnapshot(workingRec.cipherSnapshot)
+            ? { ...workingRec.cipherSnapshot }
+            : { ...DEFAULT_TGU_SARATOV_MOSCOW_INPUT };
+          const patch = applyRequestedChangesToTguInput(baseTgu, requestedChanges);
+
+          if (patch.hasParamPatch || patch.shouldUnlock) {
+            const nextLocked = patch.shouldUnlock ? false : workingRec.locked;
+            const nextSnap = patch.hasParamPatch
+              ? patch.nextInput
+              : isTguSnapshot(workingRec.cipherSnapshot)
+              ? workingRec.cipherSnapshot
+              : null;
+            const nextPreview =
+              patch.shouldUnlock && !patch.hasParamPatch
+                ? ''
+                : nextSnap
+                ? formatTguVariantPreview(nextSnap)
+                : workingRec.rawCipherPreview || '';
+
+            if (isCloudAdmin) {
+              await updateLicenseParamsCloud(workingRec.keyHash, 'cipher', {
+                cipherSnapshot: nextSnap as unknown as DecodedCipher | null,
+                locked: nextLocked,
+                rawCipherPreview: nextPreview,
+              });
+            } else {
+              const updated: ManagedLicenseRecord = {
+                ...workingRec,
+                locked: nextLocked,
+                lockedAt: nextLocked ? workingRec.lockedAt ?? new Date().toISOString() : null,
+                rawCipherPreview: nextPreview,
+                cipherSnapshot: nextSnap as unknown as DecodedCipher | null,
+                adminRevision: workingRec.adminRevision + 1,
+              };
+              upsertLocalAdminLicense(updated);
+              onLocalActiveLicenseUpdated?.(updated);
+              setLocalLicenses(getAllLocalManagedLicenses());
+            }
+            diffs.push(...patch.diffs);
+          } else if (patch.unparsedItems.length > 0 && diffs.length === 0) {
+            // Если параметры нестандартные — открываем редактор для точного ручного выбора
+            setBusyHash(null);
+            openParamEditorWithRequest(workingRec, req);
+            return;
+          }
+        } else {
+          // Теплофизика / Экология
+          const wantsUnlock = requestedChanges.some((c) => c.fieldKey === 'unlock');
+          let nextCipher: DecodedCipher | null =
+            workingRec.scope === 'cipher' &&
+            workingRec.cipherSnapshot &&
+            !isTguSnapshot(workingRec.cipherSnapshot) &&
+            workingRec.cipherSnapshot.cityCode
+              ? { ...workingRec.cipherSnapshot }
+              : null;
+          const prevCipher = nextCipher ? { ...nextCipher } : null;
+          let tfParamChanged = false;
+
+          if (nextCipher) {
+            for (const item of requestedChanges) {
+              const val = item.targetValue.trim();
+              if (!val) continue;
+              if (item.fieldKey === 'cityCode') {
+                const match = Object.values(CITIES_DATA).find(
+                  (c) => c.id.toLowerCase() === val.toLowerCase() || val.toLowerCase().includes(c.name.toLowerCase())
+                );
+                if (match) {
+                  nextCipher.cityCode = match.id;
+                  tfParamChanged = true;
+                }
+              } else if (item.fieldKey === 'floorsCount') {
+                const n = Number(val.replace(/[^\d]/g, ''));
+                if (Number.isFinite(n) && n >= 1 && n <= 40) {
+                  nextCipher.floorsCount = n;
+                  tfParamChanged = true;
+                }
+              } else if (item.fieldKey === 'wallCode' && WALL_CONSTRUCTIONS[val]) {
+                nextCipher.wallCode = val;
+                tfParamChanged = true;
+              } else if (item.fieldKey === 'roofCode' && ROOF_CONSTRUCTIONS[val]) {
+                nextCipher.roofCode = val;
+                tfParamChanged = true;
+              } else if (item.fieldKey === 'basementCode' && BASEMENT_CONSTRUCTIONS[val]) {
+                nextCipher.basementCode = val;
+                tfParamChanged = true;
+              } else if (item.fieldKey === 'insulationCode' && INSULATION_VARIANTS[val]) {
+                nextCipher.insulationCode = val;
+                tfParamChanged = true;
+              } else if (item.fieldKey === 'windowCode' && WINDOW_VARIANTS[val]) {
+                nextCipher.windowCode = val;
+                tfParamChanged = true;
+              }
+            }
+          }
+
+          if (tfParamChanged && nextCipher && prevCipher) {
+            nextCipher.rawCipher = formatCipherString(nextCipher);
+            const nextLocked = wantsUnlock ? false : workingRec.locked;
+            if (isCloudAdmin) {
+              await updateLicenseParamsCloud(workingRec.keyHash, 'cipher', {
+                cipherSnapshot: nextCipher,
+                locked: nextLocked,
+                rawCipherPreview: nextCipher.rawCipher,
+              });
+            } else {
+              const updated: ManagedLicenseRecord = {
+                ...workingRec,
+                locked: nextLocked,
+                lockedAt: nextLocked ? workingRec.lockedAt ?? new Date().toISOString() : null,
+                rawCipherPreview: nextCipher.rawCipher,
+                cipherSnapshot: nextCipher,
+                adminRevision: workingRec.adminRevision + 1,
+              };
+              upsertLocalAdminLicense(updated);
+              onLocalActiveLicenseUpdated?.(updated);
+              setLocalLicenses(getAllLocalManagedLicenses());
+            }
+            diffs.push(...diffThermophysicsCipher(prevCipher, nextCipher));
+            if (wantsUnlock) {
+              diffs.push({
+                fieldLabel: 'Фиксация шифра',
+                oldValue: 'Зафиксирован',
+                newValue: 'Снята по запросу',
+              });
+            }
+          } else if (wantsUnlock) {
+            await handleUnlockCipherForRecord(workingRec);
+            diffs.push({
+              fieldLabel: 'Фиксация варианта',
+              oldValue: workingRec.rawCipherPreview || 'Зафиксирован',
+              newValue: 'Снята по запросу',
+            });
+          } else if (diffs.length === 0) {
+            setBusyHash(null);
+            openParamEditorWithRequest(workingRec, req);
+            return;
+          }
+        }
+      }
+
+      const finalDiffs: LicenseChangeHistoryDiffItem[] =
+        diffs.length > 0
+          ? diffs
+          : [
+              {
+                fieldLabel: 'Запрос пользователя',
+                oldValue: 'Ожидал обработки',
+                newValue: 'Применён администратором',
+              },
+            ];
+
+      await writeHistorySafe({
+        keyHash: workingRec.keyHash,
+        keyPreview: maskKey(workingRec.keyCode),
+        ownerName: workingRec.ownerName,
+        appId: req.appId,
+        actionType: 'request_applied',
+        changes: finalDiffs,
+        requestId: req.id,
+        comment: req.message,
+      });
+
+      const resolvedComment = `Изменения применены (${finalDiffs.map((d) => `${d.fieldLabel}: ${d.newValue}`).join('; ')})`.slice(
+        0,
+        500
+      );
+      if (isCloudAdmin) {
+        await updateChangeRequestStatusCloud(req.id, 'resolved', resolvedComment);
+      } else {
+        updateLocalChangeRequestStatus(req.id, 'resolved', resolvedComment);
+        setLocalChangeRequests(getLocalChangeRequests());
+      }
+
+      notify(`Запрос от «${req.requesterName}» применён и записан в историю изменений!`);
+    } catch (err) {
+      setCloudError(formatFirestoreErrorForUi(err, 'Ошибка применения запроса пользователя'));
+    } finally {
+      setBusyHash(null);
+    }
+  };
+
+  const handleFindKeyInRegistry = (keyHash?: string, ownerQuery?: string) => {
+    setAdminSection('registry');
+    setAppFilter('all');
+    setStatusFilter('all');
+    if (keyHash) {
+      const matched = records.find((r) => r.keyHash === keyHash);
+      if (matched) {
+        setArchiveView(matched.archived ? 'archive' : 'main');
+        setSearchQuery(matched.keyCode);
+        return;
+      }
+    }
+    setArchiveView('main');
+    setSearchQuery(ownerQuery || '');
+  };
+
+  // Открытие редактора параметров выбранной лицензии (ТГУ / Шифр / Подвал)
+  const openParamEditor = (
+    rec: ManagedLicenseRecord,
+    opts?: { forceTgu?: boolean; fromRequestId?: string | null }
+  ) => {
     setEditingRecord(rec);
     setEditingCitySearch('');
     setIsFullOverridesOpen(false);
+    setEditingFromRequestId(opts?.fromRequestId ?? null);
     setEditingLocked(rec.locked || true);
 
-    if (rec.scope === 'cipher') {
-      const snap = rec.cipherSnapshot;
+    const recCalcs = normalizeEnabledCalculations(rec.enabledCalculations, {
+      subject: rec.subject,
+      scope: rec.scope,
+      keyCode: rec.keyCode,
+      pairId: rec.pairId,
+    });
+    const preferTgu =
+      opts?.forceTgu ??
+      (isTguSnapshot(rec.cipherSnapshot) ||
+        (rec.scope === 'cipher' &&
+          (rec.subject === 'tgu' || (recCalcs.tgu_1 && !recCalcs.thermophysics_1))));
+
+    setEditingIsTgu(preferTgu);
+
+    if (preferTgu) {
+      setEditingTguInput(
+        isTguSnapshot(rec.cipherSnapshot)
+          ? JSON.parse(JSON.stringify(rec.cipherSnapshot))
+          : JSON.parse(JSON.stringify(DEFAULT_TGU_SARATOV_MOSCOW_INPUT))
+      );
+      setEditingCipher(JSON.parse(JSON.stringify(PDF_REFERENCE_CIPHER)));
+    } else if (rec.scope === 'cipher') {
+      const snap = !isTguSnapshot(rec.cipherSnapshot) ? rec.cipherSnapshot : null;
       setEditingCipher(
         snap && snap.cityCode && snap.wallCode
           ? JSON.parse(JSON.stringify(snap))
           : JSON.parse(JSON.stringify(PDF_REFERENCE_CIPHER))
       );
+      setEditingTguInput(JSON.parse(JSON.stringify(DEFAULT_TGU_SARATOV_MOSCOW_INPUT)));
     } else {
-      // Ищем парную cipher-лицензию, чтобы превью расчёта подвала использовало реальный шифр этого студента!
       const pairCipherRec = records.find(
-        (r) => r.pairId === rec.pairId && r.scope === 'cipher' && r.cipherSnapshot
+        (r) =>
+          r.pairId === rec.pairId &&
+          r.scope === 'cipher' &&
+          r.cipherSnapshot &&
+          !isTguSnapshot(r.cipherSnapshot)
       );
       const baseCipher = pairCipherRec?.cipherSnapshot ?? PDF_REFERENCE_CIPHER;
       setEditingCipher(JSON.parse(JSON.stringify(baseCipher)));
       setEditingBasementOv(
         rec.basementOverrides ? JSON.parse(JSON.stringify(rec.basementOverrides)) : {}
       );
+      setEditingTguInput(JSON.parse(JSON.stringify(DEFAULT_TGU_SARATOV_MOSCOW_INPUT)));
+    }
+  };
+
+  const openParamEditorWithRequest = (
+    rec: ManagedLicenseRecord,
+    req: ChangeRequestRecord
+  ) => {
+    const forceTgu = req.appId === 'tgu' || isTguSnapshot(rec.cipherSnapshot);
+    openParamEditor(rec, { forceTgu, fromRequestId: req.id });
+
+    if (forceTgu) {
+      const baseTgu: TguCourseworkInput = isTguSnapshot(rec.cipherSnapshot)
+        ? JSON.parse(JSON.stringify(rec.cipherSnapshot))
+        : JSON.parse(JSON.stringify(DEFAULT_TGU_SARATOV_MOSCOW_INPUT));
+      const patch = applyRequestedChangesToTguInput(baseTgu, req.requestedChanges || []);
+      setEditingTguInput(patch.nextInput);
+      if (patch.shouldUnlock) {
+        setEditingLocked(false);
+      }
+    } else if (req.requestedChanges?.some((c) => c.fieldKey === 'unlock')) {
+      setEditingLocked(false);
     }
   };
 
@@ -728,12 +1745,89 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
     setIsSavingParams(true);
     setCloudError(null);
     try {
-      if (editingRecord.scope === 'cipher') {
+      if (editingIsTgu) {
+        const cleanTgu: TguCourseworkInput = { ...editingTguInput };
+        const preview = formatTguVariantPreview(cleanTgu);
+        const prevTgu: TguCourseworkInput = isTguSnapshot(editingRecord.cipherSnapshot)
+          ? editingRecord.cipherSnapshot
+          : DEFAULT_TGU_SARATOV_MOSCOW_INPUT;
+        const diffs = diffTguInputs(prevTgu, cleanTgu);
+        if (editingRecord.locked !== editingLocked) {
+          diffs.push({
+            fieldLabel: 'Фиксация варианта',
+            oldValue: editingRecord.locked ? 'Зафиксирован' : 'Свободный выбор',
+            newValue: editingLocked ? 'Зафиксирован' : 'Свободный выбор',
+          });
+        }
+
+        if (isCloudAdmin) {
+          await updateLicenseParamsCloud(editingRecord.keyHash, 'cipher', {
+            cipherSnapshot: cleanTgu as unknown as DecodedCipher,
+            locked: editingLocked,
+            rawCipherPreview: preview,
+          });
+        } else {
+          const updated: ManagedLicenseRecord = {
+            ...editingRecord,
+            locked: editingLocked,
+            lockedAt: editingLocked ? editingRecord.lockedAt ?? new Date().toISOString() : null,
+            rawCipherPreview: preview,
+            cipherSnapshot: cleanTgu as unknown as DecodedCipher,
+            adminRevision: editingRecord.adminRevision + 1,
+          };
+          upsertLocalAdminLicense(updated);
+          onLocalActiveLicenseUpdated?.(updated);
+          setLocalLicenses(getAllLocalManagedLicenses());
+        }
+
+        await writeHistorySafe({
+          keyHash: editingRecord.keyHash,
+          keyPreview: maskKey(editingRecord.keyCode),
+          ownerName: editingRecord.ownerName,
+          appId: 'tgu',
+          actionType: editingFromRequestId ? 'request_applied' : 'params_updated',
+          changes:
+            diffs.length > 0
+              ? diffs
+              : [{ fieldLabel: 'Вариант ТГУ', oldValue: editingRecord.rawCipherPreview || '—', newValue: preview }],
+          requestId: editingFromRequestId || undefined,
+        });
+
+        if (editingFromRequestId) {
+          const cmt = `Параметры ТГУ обновлены: ${preview}`.slice(0, 500);
+          if (isCloudAdmin) {
+            await updateChangeRequestStatusCloud(editingFromRequestId, 'resolved', cmt);
+          } else {
+            updateLocalChangeRequestStatus(editingFromRequestId, 'resolved', cmt);
+            setLocalChangeRequests(getLocalChangeRequests());
+          }
+        }
+
+        notify(
+          isCloudAdmin
+            ? `Параметры ТГУ для «${editingRecord.ownerName}» сохранены и отправлены пользователю!`
+            : `Параметры ТГУ для «${editingRecord.ownerName}» сохранены локально.`
+        );
+      } else if (editingRecord.scope === 'cipher') {
         const preview = editingCipher.rawCipher || formatCipherString(editingCipher);
         const normalizedCipher: DecodedCipher = {
           ...editingCipher,
           rawCipher: preview,
         };
+        const prevCipher = !isTguSnapshot(editingRecord.cipherSnapshot)
+          ? editingRecord.cipherSnapshot
+          : null;
+        const diffs = prevCipher
+          ? diffThermophysicsCipher(prevCipher, normalizedCipher)
+          : [{ fieldLabel: 'Шифр задания', oldValue: editingRecord.rawCipherPreview || '—', newValue: preview }];
+        if (editingRecord.locked !== editingLocked) {
+          diffs.push({
+            fieldLabel: 'Фиксация шифра',
+            oldValue: editingRecord.locked ? 'Зафиксирован' : 'Свободный выбор',
+            newValue: editingLocked ? 'Зафиксирован' : 'Свободный выбор',
+          });
+        }
+
         if (isCloudAdmin) {
           await updateLicenseParamsCloud(editingRecord.keyHash, 'cipher', {
             cipherSnapshot: normalizedCipher,
@@ -753,6 +1847,27 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
           onLocalActiveLicenseUpdated?.(updated);
           setLocalLicenses(getAllLocalManagedLicenses());
         }
+
+        await writeHistorySafe({
+          keyHash: editingRecord.keyHash,
+          keyPreview: maskKey(editingRecord.keyCode),
+          ownerName: editingRecord.ownerName,
+          appId: resolveRecordAppId(editingRecord),
+          actionType: editingFromRequestId ? 'request_applied' : 'params_updated',
+          changes: diffs,
+          requestId: editingFromRequestId || undefined,
+        });
+
+        if (editingFromRequestId) {
+          const cmt = `Шифр обновлён: ${preview}`.slice(0, 500);
+          if (isCloudAdmin) {
+            await updateChangeRequestStatusCloud(editingFromRequestId, 'resolved', cmt);
+          } else {
+            updateLocalChangeRequestStatus(editingFromRequestId, 'resolved', cmt);
+            setLocalChangeRequests(getLocalChangeRequests());
+          }
+        }
+
         notify(
           isCloudAdmin
             ? `Параметры шифра для «${editingRecord.ownerName}» сохранены и отправлены пользователю в реальном времени!`
@@ -779,6 +1894,30 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
           onLocalActiveLicenseUpdated?.(updated);
           setLocalLicenses(getAllLocalManagedLicenses());
         }
+        await writeHistorySafe({
+          keyHash: editingRecord.keyHash,
+          keyPreview: maskKey(editingRecord.keyCode),
+          ownerName: editingRecord.ownerName,
+          appId: resolveRecordAppId(editingRecord),
+          actionType: editingFromRequestId ? 'request_applied' : 'params_updated',
+          changes: [
+            {
+              fieldLabel: 'Параметры подвала',
+              oldValue: editingRecord.rawCipherPreview || '—',
+              newValue: preview || 'Обновлены',
+            },
+          ],
+          requestId: editingFromRequestId || undefined,
+        });
+        if (editingFromRequestId) {
+          const cmt = `Параметры подвала обновлены: ${preview}`.slice(0, 500);
+          if (isCloudAdmin) {
+            await updateChangeRequestStatusCloud(editingFromRequestId, 'resolved', cmt);
+          } else {
+            updateLocalChangeRequestStatus(editingFromRequestId, 'resolved', cmt);
+            setLocalChangeRequests(getLocalChangeRequests());
+          }
+        }
         notify(
           isCloudAdmin
             ? `Параметры подвала для «${editingRecord.ownerName}» сохранены и отправлены пользователю в реальном времени!`
@@ -786,6 +1925,7 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
         );
       }
       setEditingRecord(null);
+      setEditingFromRequestId(null);
     } catch (err) {
       setCloudError(formatFirestoreErrorForUi(err, 'Ошибка сохранения параметров'));
     } finally {
@@ -793,33 +1933,56 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
     }
   };
 
-  // Группировка всех лицензий по pairId (включая архив — для селекторов мастер-ключей и счётчиков)
+  // Группировка всех лицензий по pairId (объединяет единые ключи UNI-... и старые пары C/B/E)
   const allPairGroups = useMemo<LicensePairGroup[]>(() => {
     const map = new Map<string, LicensePairGroup>();
     for (const r of records) {
       const pid = r.pairId || r.keyHash;
+      const recCalcs = normalizeEnabledCalculations(r.enabledCalculations, {
+        subject: r.subject,
+        scope: r.scope,
+        keyCode: r.keyCode,
+        pairId: r.pairId,
+      });
+      const recMasterApps = normalizeMasterApps(r.masterApps, r.isMaster, r.subject);
+      const isUnifiedRec =
+        r.keyCode.toUpperCase().startsWith('UNI-') || r.pairId.toLowerCase().startsWith('uni_');
+
       let grp = map.get(pid);
       if (!grp) {
         grp = {
           pairId: pid,
+          isUnified: isUnifiedRec,
           subject: r.subject || CURRENT_APP_SUBJECT,
           ownerName: r.ownerName || 'Без имени',
+          telegram: r.telegram || '',
+          phone: r.phone || '',
           notes: r.notes || '',
           isBuiltIn: Boolean(r.isBuiltIn),
-          isMaster: Boolean(r.isMaster),
-          masterCount: r.isMaster ? 1 : 0,
+          isMaster: recMasterApps.length > 0 || Boolean(r.isMaster),
+          masterApps: [...recMasterApps],
+          enabledCalculations: { ...recCalcs },
           archived: Boolean(r.archived),
           createdAt: r.createdAt ?? null,
         };
         map.set(pid, grp);
-      } else if (r.isMaster) {
-        grp.masterCount += 1;
+      } else {
+        for (const k of ALL_CALCULATION_KEYS) {
+          if (recCalcs[k]) grp.enabledCalculations[k] = true;
+        }
+        for (const app of recMasterApps) {
+          if (!grp.masterApps.includes(app)) grp.masterApps.push(app);
+        }
+        if (grp.masterApps.length > 0 || r.isMaster) grp.isMaster = true;
       }
+
       if (r.scope === 'cipher') grp.cipher = r;
       else grp.basement = r;
-      if (r.isMaster) grp.isMaster = true;
+      if (isUnifiedRec) grp.isUnified = true;
       if (r.archived) grp.archived = true;
       if (r.ownerName && grp.ownerName === 'Без имени') grp.ownerName = r.ownerName;
+      if (r.telegram && !grp.telegram) grp.telegram = r.telegram;
+      if (r.phone && !grp.phone) grp.phone = r.phone;
       if (r.notes && !grp.notes) grp.notes = r.notes;
     }
 
@@ -832,76 +1995,122 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
     });
   }, [records]);
 
-  const keysBySubject = useMemo<Record<LicenseSubject, ManagedLicenseRecord[]>>(() => {
-    const bySubj: Record<LicenseSubject, ManagedLicenseRecord[]> = {
-      teplofiz: [],
-      tgu: [],
-      ecology: [],
-    };
-    for (const r of records) {
-      const subj = r.subject || CURRENT_APP_SUBJECT;
-      bySubj[subj].push(r);
-    }
-    for (const subj of SUBJECT_LIST) {
-      bySubj[subj].sort((a, b) => {
-        if (Boolean(a.isMaster) !== Boolean(b.isMaster)) return a.isMaster ? -1 : 1;
-        if (Boolean(a.archived) !== Boolean(b.archived)) return a.archived ? 1 : -1;
-        if (Boolean(a.isBuiltIn) !== Boolean(b.isBuiltIn)) return a.isBuiltIn ? 1 : -1;
-        const nameCmp = (a.ownerName || '').localeCompare(b.ownerName || '', 'ru');
-        if (nameCmp !== 0) return nameCmp;
-        return a.scope === 'cipher' ? -1 : 1;
-      });
-    }
-    return bySubj;
+  const sortedAllKeys = useMemo<ManagedLicenseRecord[]>(() => {
+    return [...records].sort((a, b) => {
+      const aMasters = normalizeMasterApps(a.masterApps, a.isMaster, a.subject).length;
+      const bMasters = normalizeMasterApps(b.masterApps, b.isMaster, b.subject).length;
+      if (aMasters !== bMasters) return bMasters - aMasters;
+      if (Boolean(a.archived) !== Boolean(b.archived)) return a.archived ? 1 : -1;
+      if (Boolean(a.isBuiltIn) !== Boolean(b.isBuiltIn)) return a.isBuiltIn ? 1 : -1;
+      const nameCmp = (a.ownerName || '').localeCompare(b.ownerName || '', 'ru');
+      if (nameCmp !== 0) return nameCmp;
+      return a.scope === 'cipher' ? -1 : 1;
+    });
   }, [records]);
 
-  const masterKeysBySubject = useMemo<Record<LicenseSubject, ManagedLicenseRecord[]>>(() => {
+  const masterKeysByApp = useMemo<Record<AppId, ManagedLicenseRecord[]>>(() => {
     return {
-      teplofiz: keysBySubject.teplofiz
-        .filter((r) => r.isMaster)
-        .slice(0, MAX_MASTER_KEYS_PER_SUBJECT),
-      tgu: keysBySubject.tgu
-        .filter((r) => r.isMaster)
-        .slice(0, MAX_MASTER_KEYS_PER_SUBJECT),
-      ecology: keysBySubject.ecology
-        .filter((r) => r.isMaster)
-        .slice(0, MAX_MASTER_KEYS_PER_SUBJECT),
+      thermophysics: sortedAllKeys
+        .filter((r) => isMasterForApp(r.masterApps, 'thermophysics', r.isMaster, r.subject))
+        .slice(0, MAX_MASTER_KEYS_PER_APP),
+      ecology: sortedAllKeys
+        .filter((r) => isMasterForApp(r.masterApps, 'ecology', r.isMaster, r.subject))
+        .slice(0, MAX_MASTER_KEYS_PER_APP),
+      tgu: sortedAllKeys
+        .filter((r) => isMasterForApp(r.masterApps, 'tgu', r.isMaster, r.subject))
+        .slice(0, MAX_MASTER_KEYS_PER_APP),
     };
-  }, [keysBySubject]);
+  }, [sortedAllKeys]);
+
+  const pendingRequests = useMemo(
+    () => changeRequests.filter((r) => r.status === 'new' || r.status === 'in_progress'),
+    [changeRequests]
+  );
+
+  const pendingRequestsByPairId = useMemo(() => {
+    const map = new Map<string, ChangeRequestRecord[]>();
+    for (const g of allPairGroups) {
+      const items = [g.cipher, g.basement].filter(Boolean) as ManagedLicenseRecord[];
+      const matched = pendingRequests.filter((req) =>
+        doesRequestMatchLicenseRecords(req, items, g.ownerName)
+      );
+      if (matched.length > 0) {
+        map.set(g.pairId, matched);
+      }
+    }
+    return map;
+  }, [allPairGroups, pendingRequests]);
+
+  const historyByPairId = useMemo(() => {
+    const map = new Map<string, LicenseChangeHistoryEntry[]>();
+    for (const g of allPairGroups) {
+      const items = [g.cipher, g.basement].filter(Boolean) as ManagedLicenseRecord[];
+      const hashes = new Set(items.map((i) => i.keyHash));
+      const matched = changeHistory.filter((entry) => hashes.has(entry.keyHash));
+      if (matched.length > 0) {
+        map.set(g.pairId, matched);
+      }
+    }
+    return map;
+  }, [allPairGroups, changeHistory]);
 
   const pairCounts = useMemo(() => {
     let main = 0;
     let archived = 0;
-    const bySubject: Record<LicenseSubject, number> = {
-      teplofiz: 0,
-      tgu: 0,
+    let withRequests = 0;
+    const byApp: Record<AppId, number> = {
+      thermophysics: 0,
       ecology: 0,
+      tgu: 0,
     };
     for (const g of allPairGroups) {
       if (g.archived) archived++;
       else main++;
       if ((archiveView === 'main' && !g.archived) || (archiveView === 'archive' && g.archived)) {
-        bySubject[g.subject] += 1;
+        if ((pendingRequestsByPairId.get(g.pairId)?.length ?? 0) > 0) {
+          withRequests += 1;
+        }
+        for (const appId of APP_LIST) {
+          if (hasAnyAccessForApp(g.enabledCalculations, g.masterApps, appId, g.isMaster, g.subject)) {
+            byApp[appId] += 1;
+          }
+        }
       }
     }
-    return { main, archived, bySubject };
-  }, [allPairGroups, archiveView]);
+    return { main, archived, withRequests, byApp };
+  }, [allPairGroups, archiveView, pendingRequestsByPairId]);
 
-  // Отфильтрованный список пар (разделённый на Основные/Архив и по предметам)
+  // Отфильтрованный список записей (Основные/Архив + Приложение + Статус + Поиск по имени/контактам/ключу)
+  // Карточки с активными запросами на изменение автоматически поднимаются вверх!
   const pairGroups = useMemo<LicensePairGroup[]>(() => {
     const q = searchQuery.trim().toLowerCase();
-    return allPairGroups.filter((g) => {
+    const filtered = allPairGroups.filter((g) => {
       if (archiveView === 'main' && g.archived) return false;
       if (archiveView === 'archive' && !g.archived) return false;
-      if (subjectFilter !== 'all' && g.subject !== subjectFilter) return false;
+      if (
+        appFilter !== 'all' &&
+        !hasAnyAccessForApp(g.enabledCalculations, g.masterApps, appFilter, g.isMaster, g.subject)
+      ) {
+        return false;
+      }
       const items = [g.cipher, g.basement].filter(Boolean) as ManagedLicenseRecord[];
       if (statusFilter === 'active' && !items.some((i) => i.active)) return false;
       if (statusFilter === 'disabled' && !items.some((i) => !i.active)) return false;
       if (statusFilter === 'locked' && !items.some((i) => i.locked)) return false;
+      if (
+        statusFilter === 'with_requests' &&
+        (pendingRequestsByPairId.get(g.pairId)?.length ?? 0) === 0
+      ) {
+        return false;
+      }
       if (!q) return true;
+      const calcSummary = formatCalculationsSummary(g.enabledCalculations).toLowerCase();
       return (
         g.ownerName.toLowerCase().includes(q) ||
+        g.telegram.toLowerCase().includes(q) ||
+        g.phone.toLowerCase().includes(q) ||
         g.notes.toLowerCase().includes(q) ||
+        calcSummary.includes(q) ||
         SUBJECTS_INFO[g.subject].label.toLowerCase().includes(q) ||
         items.some(
           (i) =>
@@ -910,7 +2119,22 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
         )
       );
     });
-  }, [allPairGroups, archiveView, subjectFilter, searchQuery, statusFilter]);
+
+    if (statusFilter === 'disabled') return filtered;
+    return [...filtered].sort((a, b) => {
+      const aReq = pendingRequestsByPairId.get(a.pairId)?.length ?? 0;
+      const bReq = pendingRequestsByPairId.get(b.pairId)?.length ?? 0;
+      if ((aReq > 0) !== (bReq > 0)) return aReq > 0 ? -1 : 1;
+      return 0;
+    });
+  }, [
+    allPairGroups,
+    archiveView,
+    appFilter,
+    searchQuery,
+    statusFilter,
+    pendingRequestsByPairId,
+  ]);
 
   const stats = useMemo(() => {
     const total = records.length;
@@ -922,7 +2146,7 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
 
   // Живой превью-расчёт внутри модального редактора параметров
   const editorPreviewCalc = useMemo(() => {
-    if (!editingRecord) return null;
+    if (!editingRecord || editingIsTgu) return null;
     if (editingRecord.scope === 'cipher') {
       return calculateCoursework(editingCipher);
     }
@@ -930,7 +2154,7 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
       ...editingCipher,
       overrides: mergeBasementIntoOverrides(editingCipher.overrides, editingBasementOv),
     });
-  }, [editingRecord, editingCipher, editingBasementOv]);
+  }, [editingRecord, editingIsTgu, editingCipher, editingBasementOv]);
 
   const editorFilteredCities = useMemo(() => {
     const all = Object.values(CITIES_DATA);
@@ -948,7 +2172,6 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
     return matched;
   }, [editingCitySearch, editingCipher.cityCode]);
 
-  // Helper to update basementPlan inside editingBasementOv
   const patchBasementPlan = (patch: Partial<BasementPlanOverride>) => {
     setEditingBasementOv((prev) => ({
       ...prev,
@@ -1034,7 +2257,7 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
   }
 
   // =========================================================================
-  // ОСНОВНАЯ ПАНЕЛЬ УПРАВЛЕНИЯ ЛИЦЕНЗИЯМИ
+  // ОСНОВНАЯ ПАНЕЛЬ УПРАВЛЕНИЯ ЛИЦЕНЗИЯМИ И ЗАЯВКАМИ
   // =========================================================================
   return (
     <div className="space-y-5" data-testid="admin-licenses-panel">
@@ -1046,7 +2269,9 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
           </div>
           <div>
             <div className="flex items-center gap-2 flex-wrap">
-              <h2 className="text-base font-bold text-white">Панель управления лицензиями</h2>
+              <h2 className="text-base font-bold text-white">
+                Единый центр лицензий (Теплофизика · Экология · ТГУ)
+              </h2>
               <span
                 className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
                   activeMode === 'cloud'
@@ -1058,12 +2283,22 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
               </span>
             </div>
             <p className="text-xs text-slate-400 mt-0.5">
-              Создание пар ключей (ТГУ, Экология, Теплофизика), до 3 мастер-ключей на предмет и управление доступом.
+              Один ключ на пользователя с выбором до 5 расчётов, до 3 мастер-ключей на приложение, контакты, экспорт в Excel и заявки.
             </p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            disabled={isExportingExcel}
+            onClick={() => void handleExportExcel()}
+            data-testid="admin-export-excel-btn"
+            className="px-3 py-2 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/35 text-emerald-200 border border-emerald-500/40 text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>{isExportingExcel ? 'Экспорт...' : 'Экспорт в Excel'}</span>
+          </button>
           <button
             type="button"
             onClick={handleLockPanel}
@@ -1083,7 +2318,67 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
         </div>
       </div>
 
-      {/* Панель подключения облака Firebase (для синхронизации между устройствами/пользователями) */}
+      {/* Переключатель разделов: Реестр лицензий | Заявки на изменение | История изменений */}
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          data-testid="admin-tab-registry"
+          onClick={() => setAdminSection('registry')}
+          className={`px-4 py-2 rounded-xl text-xs font-bold border flex items-center gap-2 transition cursor-pointer ${
+            adminSection === 'registry'
+              ? 'bg-indigo-600 text-white border-indigo-400 shadow-lg shadow-indigo-950/50'
+              : 'bg-slate-900 text-slate-300 hover:text-white border-slate-800'
+          }`}
+        >
+          <KeyRound className="w-3.5 h-3.5" />
+          <span>Реестр лицензий</span>
+          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-950/60">
+            {allPairGroups.length}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          data-testid="admin-tab-requests"
+          onClick={() => setAdminSection('requests')}
+          className={`px-4 py-2 rounded-xl text-xs font-bold border flex items-center gap-2 transition cursor-pointer ${
+            adminSection === 'requests'
+              ? 'bg-indigo-600 text-white border-indigo-400 shadow-lg shadow-indigo-950/50'
+              : 'bg-slate-900 text-slate-300 hover:text-white border-slate-800'
+          }`}
+        >
+          <MessageSquare className="w-3.5 h-3.5" />
+          <span>Заявки на изменение</span>
+          {newRequestsCount > 0 ? (
+            <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-rose-500 text-white">
+              {newRequestsCount} новых
+            </span>
+          ) : (
+            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-950/60">
+              {changeRequests.length}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          data-testid="admin-tab-history"
+          onClick={() => setAdminSection('history')}
+          className={`px-4 py-2 rounded-xl text-xs font-bold border flex items-center gap-2 transition cursor-pointer ${
+            adminSection === 'history'
+              ? 'bg-indigo-600 text-white border-indigo-400 shadow-lg shadow-indigo-950/50'
+              : 'bg-slate-900 text-slate-300 hover:text-white border-slate-800'
+          }`}
+        >
+          <History className="w-3.5 h-3.5" />
+          <span>История изменений</span>
+          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-950/60">
+            {changeHistory.length}
+          </span>
+        </button>
+      </div>
+
+      {/* Панель подключения облака Firebase */}
       {isFirebaseConfigured && (
         <div
           className={`rounded-2xl p-4 border flex flex-col lg:flex-row lg:items-center justify-between gap-3 ${
@@ -1105,7 +2400,7 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
                     Облачная синхронизация активна ({fbUser?.email})
                   </div>
                   <p className="text-emerald-200/80">
-                    Любые новые ключи, смены статуса и правки параметров мгновенно применяются у других пользователей без ввода нового ключа.
+                    Любые новые ключи, права на расчёты, статусы и правки параметров мгновенно применяются у пользователей во всех 3 приложениях.
                   </p>
                 </>
               ) : fbUser ? (
@@ -1120,10 +2415,10 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
               ) : (
                 <>
                   <div className="font-bold text-amber-200">
-                    Войдите через Google для синхронизации между пользователями
+                    Войдите через Google для синхронизации между пользователями и приложениями
                   </div>
                   <p className="text-amber-200/80">
-                    Сейчас открыт локальный режим (только этот браузер). Войдите под <span className="font-mono">{ADMIN_EMAILS.join(' или ')}</span>, чтобы управлять лицензиями других пользователей через Firebase.
+                    Сейчас открыт локальный режим (только этот браузер). Войдите под <span className="font-mono">{ADMIN_EMAILS.join(' или ')}</span>, чтобы управлять единой базой Firebase.
                   </p>
                 </>
               )}
@@ -1184,8 +2479,7 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
                   не добавлен в разрешённые домены Firebase
                 </div>
                 <p className="text-rose-200/90 leading-relaxed">
-                  Firebase Authentication блокирует вход через Google (<span className="font-mono">auth/unauthorized-domain</span>) с внешних адресов вроде GitHub Pages, пока домен не добавлен вручную в консоли Firebase. Ключи студентов на этом сайте{' '}
-                  <span className="font-semibold text-white">уже работают</span> без входа через Google.
+                  Firebase Authentication блокирует вход через Google (<span className="font-mono">auth/unauthorized-domain</span>) с внешних адресов, пока домен не добавлен вручную в консоли Firebase. Ключи пользователей уже работают.
                 </p>
               </div>
             </div>
@@ -1247,9 +2541,6 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
                 <span>Открыть настройки Firebase</span>
               </a>
             </div>
-            <p className="text-[10px] text-slate-400 pt-0.5">
-              Совет: пока домен не добавлен, вы можете открыть <span className="font-mono">#admin</span> по ссылке предпросмотра AI Studio — там используется та же самая облачная база лицензий.
-            </p>
           </div>
         </div>
       ) : cloudError ? (
@@ -1271,1067 +2562,1646 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
         </div>
       ) : null}
 
-      {/* Управление контактами автора / администратора (подвал и «Вопросы и ответы») */}
-      <AdminCreatorContactCard isCloudAdmin={isCloudAdmin} onNotify={notify} />
-
-      {/* Сводка */}
-      <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-        {[
-          { label: 'Всего ключей', value: stats.total, accent: 'text-white' },
-          { label: 'Активных', value: stats.active, accent: 'text-emerald-400' },
-          { label: 'Активировано', value: stats.activated, accent: 'text-sky-400' },
-          { label: 'Зафиксировано', value: stats.locked, accent: 'text-amber-400' },
-        ].map((item) => (
-          <div
-            key={item.label}
-            className="bg-slate-900 border border-slate-800 rounded-xl p-3.5"
-          >
-            <div className="text-[11px] text-slate-400">{item.label}</div>
-            <div className={`text-2xl font-bold font-mono mt-0.5 ${item.accent}`}>
-              {item.value}
-            </div>
-          </div>
-        ))}
-        <button
-          type="button"
-          onClick={() => setArchiveView((prev) => (prev === 'archive' ? 'main' : 'archive'))}
-          className={`text-left rounded-xl p-3.5 border transition cursor-pointer ${
-            archiveView === 'archive'
-              ? 'bg-slate-800 border-sky-500/60'
-              : 'bg-slate-900 border-slate-800 hover:border-slate-700'
-          }`}
-          title="Переключиться между основным списком и архивом"
-        >
-          <div className="text-[11px] text-slate-400 flex items-center gap-1">
-            <Archive className="w-3 h-3 text-slate-400" />
-            <span>В архиве (пар)</span>
-          </div>
-          <div className="text-2xl font-bold font-mono mt-0.5 text-slate-200">
-            {stats.archivedPairs}
-          </div>
-        </button>
-      </div>
-
-      {/* Выбор мастер-лицензий (до 3 на каждый предмет, без пересечения между приложениями) */}
-      <div
-        data-testid="admin-master-license-card"
-        className="rounded-2xl p-4 sm:p-5 border border-amber-500/40 bg-slate-900 space-y-4 transition"
-      >
-        <div className="flex items-start gap-2.5 min-w-0">
-          <div className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border bg-amber-500/20 border-amber-400/50 text-amber-300">
-            <Crown className="w-4 h-4" />
-          </div>
-          <div className="min-w-0">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-sm font-bold text-white">
-                Мастер-ключи по предметам (до {MAX_MASTER_KEYS_PER_SUBJECT} на каждый предмет)
-              </span>
-              <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-amber-500/15 text-amber-200 border border-amber-400/40">
-                Изоляция приложений включена
-              </span>
-            </div>
-            <p className="text-xs text-slate-400 mt-0.5">
-              Для каждого предмета (Теплофизика, ТГУ, Экология) можно выбрать до 3 независимых мастер-ключей. Ключи другого предмета (в том числе мастер-ключи) не активируют остальные приложения.
-            </p>
-          </div>
+      {/* =====================================================================
+          ВКЛАДКА 2: ЗАЯВКИ НА ИЗМЕНЕНИЕ ДОСТУПА (CHANGE REQUESTS)
+         ===================================================================== */}
+      {adminSection === 'requests' ? (
+        <div className="space-y-4">
+          <AdminNotificationSettingsCard isCloudAdmin={isCloudAdmin} onNotify={notify} />
+          <AdminChangeRequestsPanel
+            requests={changeRequests}
+            isCloudAdmin={isCloudAdmin}
+            onUpdateStatus={handleUpdateRequestStatus}
+            onDeleteRequest={handleDeleteChangeRequest}
+            onFindKeyInRegistry={handleFindKeyInRegistry}
+            onApplyRequest={(req) => handleApplyChangeRequest(req)}
+            hasLinkedLicense={(req) => Boolean(findLinkedRecordForRequest(req))}
+          />
         </div>
+      ) : adminSection === 'history' ? (
+        <AdminChangeHistoryPanel
+          entries={changeHistory}
+          isCloudAdmin={isCloudAdmin}
+          onDeleteEntry={handleDeleteHistoryEntry}
+          onFindKeyInRegistry={handleFindKeyInRegistry}
+        />
+      ) : (
+        <>
+          {/* Управление контактами автора / администратора (подвал и «Вопросы и ответы») */}
+          <AdminCreatorContactCard isCloudAdmin={isCloudAdmin} onNotify={notify} />
 
-        <div className="grid grid-cols-1 xl:grid-cols-3 gap-3">
-          {SUBJECT_LIST.map((subj) => {
-            const subjInfo = SUBJECTS_INFO[subj];
-            const subjKeys = keysBySubject[subj];
-            const selectedMasters = masterKeysBySubject[subj];
-            const selectedHashes = selectedMasters.map((m) => m.keyHash);
+          {/* Настройка уведомлений админу (Email, Telegram, Webhook, Push, звук) */}
+          <AdminNotificationSettingsCard isCloudAdmin={isCloudAdmin} onNotify={notify} />
 
-            return (
+          {/* Сводка */}
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+            {[
+              { label: 'Всего ключей', value: stats.total, accent: 'text-white' },
+              { label: 'Активных', value: stats.active, accent: 'text-emerald-400' },
+              { label: 'Активировано', value: stats.activated, accent: 'text-sky-400' },
+              { label: 'Зафиксировано', value: stats.locked, accent: 'text-amber-400' },
+            ].map((item) => (
               <div
-                key={subj}
-                data-testid={`admin-master-subject-${subj}`}
-                className={`rounded-xl p-3.5 border space-y-2.5 transition ${
-                  selectedMasters.length > 0
-                    ? 'bg-amber-950/20 border-amber-500/45'
-                    : 'bg-slate-950/60 border-slate-800'
-                }`}
+                key={item.label}
+                className="bg-slate-900 border border-slate-800 rounded-xl p-3.5"
               >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span
-                      className={`text-[10px] font-bold px-2 py-0.5 rounded border ${getSubjectBadgeClasses(
-                        subj
-                      )}`}
-                    >
-                      {subjInfo.label}
-                    </span>
-                    <span className="text-[11px] font-mono text-amber-200">
-                      {selectedMasters.length} / {MAX_MASTER_KEYS_PER_SUBJECT}
-                    </span>
-                  </div>
-                  {selectedMasters.length > 0 && (
-                    <button
-                      type="button"
-                      disabled={isUpdatingMaster}
-                      onClick={() => void handleSetMasterKeysForSubject(subj, [])}
-                      className="text-[11px] text-slate-400 hover:text-white px-2 py-0.5 rounded bg-slate-900 border border-slate-700 cursor-pointer disabled:opacity-50"
-                    >
-                      Снять все
-                    </button>
-                  )}
+                <div className="text-[11px] text-slate-400">{item.label}</div>
+                <div className={`text-2xl font-bold font-mono mt-0.5 ${item.accent}`}>
+                  {item.value}
                 </div>
-
-                {subjKeys.length === 0 ? (
-                  <div className="text-[11px] text-slate-500 bg-slate-900/60 border border-dashed border-slate-800 rounded-lg px-3 py-3 text-center">
-                    Нет ключей для предмета «{subjInfo.label}». Создайте пару ниже.
-                  </div>
-                ) : (
-                  <div className="space-y-2">
-                    {[0, 1, 2].map((slotIdx) => {
-                      const slotRec = selectedMasters[slotIdx];
-                      const otherSelected = new Set(
-                        selectedHashes.filter((h) => h !== slotRec?.keyHash)
-                      );
-                      const availableOptions = subjKeys.filter(
-                        (k) => k.keyHash === slotRec?.keyHash || !otherSelected.has(k.keyHash)
-                      );
-
-                      return (
-                        <div key={slotIdx} className="space-y-1">
-                          <div className="flex items-center gap-1.5">
-                            <select
-                              value={slotRec?.keyHash ?? ''}
-                              disabled={isUpdatingMaster}
-                              data-testid={`admin-master-select-${subj}-${slotIdx}`}
-                              aria-label={`Мастер-ключ ${slotIdx + 1} (${subjInfo.label})`}
-                              onChange={(e) => {
-                                const val = e.target.value;
-                                const next = [...selectedHashes];
-                                if (!val) {
-                                  if (slotIdx < next.length) {
-                                    next.splice(slotIdx, 1);
-                                  }
-                                } else if (slotIdx < next.length) {
-                                  next[slotIdx] = val;
-                                } else {
-                                  next.push(val);
-                                }
-                                const dedup = Array.from(new Set(next)).slice(
-                                  0,
-                                  MAX_MASTER_KEYS_PER_SUBJECT
-                                );
-                                void handleSetMasterKeysForSubject(subj, dedup);
-                              }}
-                              className="flex-1 min-w-0 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-[11px] text-white focus:outline-none focus:ring-2 focus:ring-amber-500 cursor-pointer disabled:opacity-50"
-                            >
-                              <option value="">— Слот {slotIdx + 1}: не выбран —</option>
-                              {availableOptions.map((rec) => {
-                                const scopeText =
-                                  subj === 'teplofiz'
-                                    ? rec.scope === 'cipher'
-                                      ? 'Шифр'
-                                      : 'Подвал'
-                                    : subj === 'tgu'
-                                    ? 'ТГУ'
-                                    : rec.scope === 'cipher'
-                                    ? 'Ключ 1'
-                                    : 'Ключ 2';
-                                const extra: string[] = [scopeText];
-                                if (rec.notes) extra.push(rec.notes);
-                                if (!rec.active) extra.push('откл.');
-                                if (rec.archived) extra.push('архив');
-                                return (
-                                  <option key={rec.keyHash} value={rec.keyHash}>
-                                    {rec.ownerName} ({extra.join(', ')})
-                                  </option>
-                                );
-                              })}
-                            </select>
-
-                            {slotRec && (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    void copyText(`master-${subj}-${slotIdx}`, slotRec.keyCode)
-                                  }
-                                  title="Скопировать мастер-ключ"
-                                  className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-amber-300 cursor-pointer shrink-0"
-                                >
-                                  {copiedId === `master-${subj}-${slotIdx}` ? (
-                                    <Check className="w-3.5 h-3.5 text-emerald-400" />
-                                  ) : (
-                                    <Copy className="w-3.5 h-3.5" />
-                                  )}
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={isUpdatingMaster}
-                                  onClick={() => {
-                                    const next = selectedHashes.filter((h) => h !== slotRec.keyHash);
-                                    void handleSetMasterKeysForSubject(subj, next);
-                                  }}
-                                  title="Убрать из слота"
-                                  className="p-1.5 rounded-lg bg-slate-900 hover:bg-rose-950/60 border border-slate-700 text-slate-400 hover:text-rose-300 cursor-pointer shrink-0 disabled:opacity-50"
-                                >
-                                  <X className="w-3.5 h-3.5" />
-                                </button>
-                              </>
-                            )}
-                          </div>
-                          {slotRec && (
-                            <div className="flex items-center justify-between gap-2 px-1 text-[10px] text-slate-400">
-                              <span className="font-mono truncate text-amber-100/90">
-                                {maskKey(slotRec.keyCode)}
-                              </span>
-                              <span className="shrink-0">
-                                {!slotRec.active ? (
-                                  <span className="text-rose-400">отключён</span>
-                                ) : slotRec.archived ? (
-                                  <span className="text-sky-400">в архиве</span>
-                                ) : (
-                                  <span className="text-emerald-400">активен</span>
-                                )}
-                              </span>
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
               </div>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Форма создания пары лицензий */}
-      <form
-        onSubmit={handleCreatePair}
-        className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-3"
-      >
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div className="flex items-center gap-2 text-sm font-bold text-white">
-            <Plus className="w-4 h-4 text-emerald-400" />
-            <span>
-              {isSingleKeySubject(newPairSubject)
-                ? 'Создать 1 единый ключ для нового пользователя (ТГУ — все расчёты и отчёт Word)'
-                : `Создать 2 лицензии для нового пользователя (${
-                    newPairSubject === 'teplofiz'
-                      ? 'Шифр + Подвал'
-                      : SUBJECTS_INFO[newPairSubject].label
-                  })`}
-            </span>
+            ))}
+            <button
+              type="button"
+              onClick={() => setArchiveView((prev) => (prev === 'archive' ? 'main' : 'archive'))}
+              className={`text-left rounded-xl p-3.5 border transition cursor-pointer ${
+                archiveView === 'archive'
+                  ? 'bg-slate-800 border-sky-500/60'
+                  : 'bg-slate-900 border-slate-800 hover:border-slate-700'
+              }`}
+              title="Переключиться между основным списком и архивом"
+            >
+              <div className="text-[11px] text-slate-400 flex items-center gap-1">
+                <Archive className="w-3 h-3 text-slate-400" />
+                <span>В архиве</span>
+              </div>
+              <div className="text-2xl font-bold font-mono mt-0.5 text-slate-200">
+                {stats.archivedPairs}
+              </div>
+            </button>
           </div>
-          <div className="flex flex-wrap items-center gap-1 bg-slate-950 border border-slate-800 p-1 rounded-xl text-xs">
-            {SUBJECT_LIST.map((subj) => {
-              const info = SUBJECTS_INFO[subj];
-              const isSelected = newPairSubject === subj;
-              return (
+
+          {/* Выбор мастер-лицензий: до 3 на КАЖДОЕ из 3 приложений (независимо друг от друга) */}
+          <div
+            data-testid="admin-master-license-card"
+            className="rounded-2xl p-4 sm:p-5 border border-amber-500/40 bg-slate-900 space-y-4 transition"
+          >
+            <div className="flex items-start gap-2.5 min-w-0">
+              <div className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border bg-amber-500/20 border-amber-400/50 text-amber-300">
+                <Crown className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-sm font-bold text-white">
+                    Мастер-лицензии по приложениям (до {MAX_MASTER_KEYS_PER_APP} на каждое приложение)
+                  </span>
+                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-amber-500/15 text-amber-200 border border-amber-400/40">
+                    Независимые квоты: ТФ / ЭКО / ТГУ
+                  </span>
+                </div>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Выберите до 3 мастер-ключей для каждого приложения из общего реестра. Выбор мастера в одном приложении не влияет на остальные два.
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 xl:grid-cols-3 gap-3">
+              {APP_LIST.map((appId) => {
+                const appInfo = APP_DEFINITIONS[appId];
+                const selectedMasters = masterKeysByApp[appId];
+                const selectedHashes = selectedMasters.map((m) => m.keyHash);
+                const limitReached = selectedMasters.length >= MAX_MASTER_KEYS_PER_APP;
+
+                return (
+                  <div
+                    key={appId}
+                    data-testid={`admin-master-app-${appId}`}
+                    className={`rounded-xl p-3.5 border space-y-2.5 transition ${
+                      selectedMasters.length > 0
+                        ? 'bg-amber-950/20 border-amber-500/45'
+                        : 'bg-slate-950/60 border-slate-800'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          className={`text-[10px] font-bold px-2 py-0.5 rounded border ${getAppBadgeClasses(
+                            appId
+                          )}`}
+                        >
+                          {appInfo.label}
+                        </span>
+                        <span
+                          className={`text-[11px] font-mono ${
+                            limitReached ? 'text-amber-300 font-bold' : 'text-amber-200'
+                          }`}
+                        >
+                          {selectedMasters.length} / {MAX_MASTER_KEYS_PER_APP}
+                        </span>
+                      </div>
+                      {selectedMasters.length > 0 && (
+                        <button
+                          type="button"
+                          disabled={isUpdatingMaster}
+                          onClick={() => void handleSetMasterKeysForApp(appId, [])}
+                          className="text-[11px] text-slate-400 hover:text-white px-2 py-0.5 rounded bg-slate-900 border border-slate-700 cursor-pointer disabled:opacity-50"
+                        >
+                          Снять все
+                        </button>
+                      )}
+                    </div>
+
+                    {sortedAllKeys.length === 0 ? (
+                      <div className="text-[11px] text-slate-500 bg-slate-900/60 border border-dashed border-slate-800 rounded-lg px-3 py-3 text-center">
+                        В реестре пока нет ключей. Создайте ключ ниже.
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        {[0, 1, 2].map((slotIdx) => {
+                          const slotRec = selectedMasters[slotIdx];
+                          const otherSelected = new Set(
+                            selectedHashes.filter((h) => h !== slotRec?.keyHash)
+                          );
+                          const availableOptions = sortedAllKeys.filter(
+                            (k) => k.keyHash === slotRec?.keyHash || !otherSelected.has(k.keyHash)
+                          );
+
+                          return (
+                            <div key={slotIdx} className="space-y-1">
+                              <div className="flex items-center gap-1.5">
+                                <select
+                                  value={slotRec?.keyHash ?? ''}
+                                  disabled={isUpdatingMaster}
+                                  data-testid={`admin-master-select-${appId}-${slotIdx}`}
+                                  aria-label={`Мастер-ключ ${slotIdx + 1} (${appInfo.label})`}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    const next = [...selectedHashes];
+                                    if (!val) {
+                                      if (slotIdx < next.length) {
+                                        next.splice(slotIdx, 1);
+                                      }
+                                    } else if (slotIdx < next.length) {
+                                      next[slotIdx] = val;
+                                    } else {
+                                      next.push(val);
+                                    }
+                                    const dedup = Array.from(new Set(next)).slice(
+                                      0,
+                                      MAX_MASTER_KEYS_PER_APP
+                                    );
+                                    void handleSetMasterKeysForApp(appId, dedup);
+                                  }}
+                                  className="flex-1 min-w-0 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-[11px] text-white focus:outline-none focus:ring-2 focus:ring-amber-500 cursor-pointer disabled:opacity-50"
+                                >
+                                  <option value="">— Слот {slotIdx + 1}: не выбран —</option>
+                                  {availableOptions.map((rec) => {
+                                    const calcs = normalizeEnabledCalculations(
+                                      rec.enabledCalculations,
+                                      {
+                                        subject: rec.subject,
+                                        scope: rec.scope,
+                                        keyCode: rec.keyCode,
+                                        pairId: rec.pairId,
+                                      }
+                                    );
+                                    const extra: string[] = [
+                                      rec.keyCode.startsWith('UNI-')
+                                        ? 'UNI'
+                                        : SUBJECTS_INFO[rec.subject].label,
+                                    ];
+                                    const summary = formatCalculationsSummary(calcs);
+                                    if (summary) extra.push(summary);
+                                    if (!rec.active) extra.push('откл.');
+                                    if (rec.archived) extra.push('архив');
+                                    return (
+                                      <option key={rec.keyHash} value={rec.keyHash}>
+                                        {rec.ownerName} ({extra.join(' · ')})
+                                      </option>
+                                    );
+                                  })}
+                                </select>
+
+                                {slotRec && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void copyText(`master-${appId}-${slotIdx}`, slotRec.keyCode)
+                                      }
+                                      title="Скопировать мастер-ключ"
+                                      className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-amber-300 cursor-pointer shrink-0"
+                                    >
+                                      {copiedId === `master-${appId}-${slotIdx}` ? (
+                                        <Check className="w-3.5 h-3.5 text-emerald-400" />
+                                      ) : (
+                                        <Copy className="w-3.5 h-3.5" />
+                                      )}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={isUpdatingMaster}
+                                      onClick={() => {
+                                        const next = selectedHashes.filter(
+                                          (h) => h !== slotRec.keyHash
+                                        );
+                                        void handleSetMasterKeysForApp(appId, next);
+                                      }}
+                                      title="Убрать из слота"
+                                      className="p-1.5 rounded-lg bg-slate-900 hover:bg-rose-950/60 border border-slate-700 text-slate-400 hover:text-rose-300 cursor-pointer shrink-0 disabled:opacity-50"
+                                    >
+                                      <X className="w-3.5 h-3.5" />
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                              {slotRec && (
+                                <div className="flex items-center justify-between gap-2 px-1 text-[10px] text-slate-400">
+                                  <span className="font-mono truncate text-amber-100/90">
+                                    {maskKey(slotRec.keyCode)}
+                                  </span>
+                                  <span className="shrink-0">
+                                    {!slotRec.active ? (
+                                      <span className="text-rose-400">отключён</span>
+                                    ) : slotRec.archived ? (
+                                      <span className="text-sky-400">в архиве</span>
+                                    ) : (
+                                      <span className="text-emerald-400">активен</span>
+                                    )}
+                                  </span>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                        {limitReached && (
+                          <div className="text-[10px] text-amber-300/90 pt-0.5">
+                            Лимит {MAX_MASTER_KEYS_PER_APP}/{MAX_MASTER_KEYS_PER_APP} заполнен. Чтобы добавить другой ключ в «{appInfo.label}», освободите один слот.
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Форма создания лицензии (Единый ключ UNI-... или совместимый старый формат) */}
+          <form
+            onSubmit={handleCreateLicense}
+            className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-3.5"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-bold text-white">
+                <Plus className="w-4 h-4 text-emerald-400" />
+                <span>
+                  {createMode === 'unified'
+                    ? 'Создать единый ключ (UNI-...) с выбором расчётов и контактами'
+                    : `Создать ключ устаревшего формата (${
+                        newPairSubject === 'teplofiz'
+                          ? 'C- / B-'
+                          : SUBJECTS_INFO[newPairSubject].label
+                      })`}
+                </span>
+              </div>
+
+              <div className="inline-flex items-center gap-1 bg-slate-950 border border-slate-800 p-1 rounded-xl text-xs">
                 <button
-                  key={subj}
                   type="button"
-                  data-testid={`admin-create-subject-${subj}`}
-                  onClick={() => setNewPairSubject(subj)}
+                  data-testid="admin-create-mode-unified"
+                  onClick={() => setCreateMode('unified')}
                   className={`px-2.5 py-1 rounded-lg font-semibold transition cursor-pointer ${
-                    isSelected
+                    createMode === 'unified'
                       ? 'bg-emerald-600 text-white shadow'
                       : 'text-slate-400 hover:text-white'
                   }`}
                 >
-                  {info.label}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-          <input
-            type="text"
-            value={newOwnerName}
-            onChange={(e) => setNewOwnerName(e.target.value)}
-            placeholder="Имя / ФИО студента (обязательно)"
-            maxLength={120}
-            required
-            data-testid="admin-new-owner-input"
-            className="bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-          />
-          <input
-            type="text"
-            value={newOwnerNotes}
-            onChange={(e) => setNewOwnerNotes(e.target.value)}
-            placeholder="Группа / заметка (необязательно)"
-            maxLength={300}
-            className="bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-          />
-          <button
-            type="submit"
-            disabled={isCreating || !newOwnerName.trim()}
-            data-testid="admin-create-pair-btn"
-            className="py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold shadow-lg shadow-emerald-950/40 flex items-center justify-center gap-2 cursor-pointer"
-          >
-            <KeyRound className="w-4 h-4" />
-            <span>
-              {isCreating
-                ? 'Создание...'
-                : `Создать (${SUBJECTS_INFO[newPairSubject].label})`}
-            </span>
-          </button>
-        </div>
-
-        {/* Карточка только что созданной пары ключей или единого ключа ТГУ */}
-        {lastCreatedPair && (
-          <div
-            data-testid="admin-created-pair-card"
-            className="mt-3 bg-emerald-950/40 border border-emerald-500/50 rounded-xl p-4 space-y-2.5"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="text-xs font-bold text-emerald-300 flex items-center gap-1.5 flex-wrap">
-                <CheckCircle2 className="w-4 h-4" />
-                <span>
-                  {lastCreatedPair.basementCode
-                    ? `Созданы ключи для «${lastCreatedPair.ownerName}»`
-                    : `Создан ключ для «${lastCreatedPair.ownerName}»`}{' '}
-                  ({lastCreatedPair.mode === 'cloud' ? 'Firebase' : 'локально'}):
-                </span>
-                <span
-                  className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${getSubjectBadgeClasses(
-                    lastCreatedPair.subject
-                  )}`}
-                >
-                  {SUBJECTS_INFO[lastCreatedPair.subject].label}
-                </span>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() =>
-                    void copyText(
-                      'new-both',
-                      lastCreatedPair.basementCode
-                        ? `Предмет: ${SUBJECTS_INFO[lastCreatedPair.subject].label}\nПользователь: ${lastCreatedPair.ownerName}\n${
-                            lastCreatedPair.subject === 'teplofiz' ? 'Ключ на шифр' : 'Ключ 1'
-                          }: ${lastCreatedPair.cipherCode}\n${
-                            lastCreatedPair.subject === 'teplofiz' ? 'Ключ на подвал' : 'Ключ 2'
-                          }: ${lastCreatedPair.basementCode}`
-                        : `Предмет: ${SUBJECTS_INFO[lastCreatedPair.subject].label}\nПользователь: ${lastCreatedPair.ownerName}\nЕдиный ключ ТГУ: ${lastCreatedPair.cipherCode}`
-                    )
-                  }
-                  className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
-                >
-                  {copiedId === 'new-both' ? (
-                    <Check className="w-3 h-3" />
-                  ) : (
-                    <Copy className="w-3 h-3" />
-                  )}
-                  <span>
-                    {copiedId === 'new-both'
-                      ? 'Скопировано'
-                      : lastCreatedPair.basementCode
-                      ? 'Скопировать оба'
-                      : 'Скопировать ключ'}
-                  </span>
+                  Единый ключ (UNI)
                 </button>
                 <button
                   type="button"
-                  onClick={() => setLastCreatedPair(null)}
-                  className="text-slate-400 hover:text-white cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-            <div
-              className={`grid grid-cols-1 ${
-                lastCreatedPair.basementCode ? 'sm:grid-cols-2' : ''
-              } gap-2 text-xs`}
-            >
-              <div className="bg-slate-950/80 border border-slate-800 rounded-lg px-3 py-2 flex items-center justify-between gap-2">
-                <div>
-                  <span className="text-slate-400 text-[10px] block">
-                    {lastCreatedPair.subject === 'teplofiz'
-                      ? 'Ключ на шифр (C-...):'
-                      : lastCreatedPair.subject === 'tgu'
-                      ? 'Единый ключ ТГУ (все расчёты, чертежи и отчёт Word):'
-                      : 'Ключ 1 (E-...):'}
-                  </span>
-                  <span className="font-mono font-bold text-white">{lastCreatedPair.cipherCode}</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => void copyText('new-c', lastCreatedPair.cipherCode)}
-                  className="p-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
-                >
-                  {copiedId === 'new-c' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                </button>
-              </div>
-              {lastCreatedPair.basementCode && (
-                <div className="bg-slate-950/80 border border-slate-800 rounded-lg px-3 py-2 flex items-center justify-between gap-2">
-                  <div>
-                    <span className="text-slate-400 text-[10px] block">
-                      {lastCreatedPair.subject === 'teplofiz'
-                        ? 'Ключ на подвал (B-...):'
-                        : 'Ключ 2 (E-...):'}
-                    </span>
-                    <span className="font-mono font-bold text-white">{lastCreatedPair.basementCode}</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => void copyText('new-b', lastCreatedPair.basementCode!)}
-                    className="p-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
-                  >
-                    {copiedId === 'new-b' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                  </button>
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-      </form>
-
-      {/* Переключатель Основные / Архив + фильтр по предмету + поиск и фильтры */}
-      <div className="space-y-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="inline-flex items-center gap-1 bg-slate-900 border border-slate-800 p-1 rounded-xl text-xs">
-            <button
-              type="button"
-              onClick={() => setArchiveView('main')}
-              data-testid="admin-view-main-btn"
-              className={`px-3 py-1.5 rounded-lg font-semibold transition flex items-center gap-1.5 cursor-pointer ${
-                archiveView === 'main'
-                  ? 'bg-blue-600 text-white shadow'
-                  : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              <KeyRound className="w-3.5 h-3.5" />
-              <span>Основные</span>
-              <span
-                className={`text-[10px] font-mono px-1.5 py-0.2 rounded ${
-                  archiveView === 'main' ? 'bg-blue-500/50 text-white' : 'bg-slate-800 text-slate-300'
-                }`}
-              >
-                {pairCounts.main}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setArchiveView('archive')}
-              data-testid="admin-view-archive-btn"
-              className={`px-3 py-1.5 rounded-lg font-semibold transition flex items-center gap-1.5 cursor-pointer ${
-                archiveView === 'archive'
-                  ? 'bg-slate-700 text-white shadow'
-                  : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              <Archive className="w-3.5 h-3.5" />
-              <span>Архив</span>
-              <span
-                className={`text-[10px] font-mono px-1.5 py-0.2 rounded ${
-                  archiveView === 'archive'
-                    ? 'bg-slate-600 text-white'
-                    : 'bg-slate-800 text-slate-300'
-                }`}
-              >
-                {pairCounts.archived}
-              </span>
-            </button>
-          </div>
-
-          <div className="inline-flex flex-wrap items-center gap-1 bg-slate-900 border border-slate-800 p-1 rounded-xl text-xs">
-            <button
-              type="button"
-              data-testid="admin-subject-filter-all"
-              onClick={() => setSubjectFilter('all')}
-              className={`px-2.5 py-1 rounded-lg font-medium transition cursor-pointer ${
-                subjectFilter === 'all'
-                  ? 'bg-slate-700 text-white'
-                  : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              Все предметы
-            </button>
-            {SUBJECT_LIST.map((subj) => (
-              <button
-                key={subj}
-                type="button"
-                data-testid={`admin-subject-filter-${subj}`}
-                onClick={() => setSubjectFilter(subj)}
-                className={`px-2.5 py-1 rounded-lg font-medium transition flex items-center gap-1.5 cursor-pointer ${
-                  subjectFilter === subj
-                    ? 'bg-blue-600 text-white'
-                    : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                <span>{SUBJECTS_INFO[subj].label}</span>
-                <span className="text-[10px] font-mono opacity-80">
-                  {pairCounts.bySubject[subj]}
-                </span>
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
-          <div className="relative flex-1">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={
-                archiveView === 'archive'
-                  ? 'Поиск в архиве по имени, ключу, шифру...'
-                  : 'Поиск по имени, ключу, шифру или заметке...'
-              }
-              className="w-full bg-slate-900 border border-slate-800 rounded-xl pl-9 pr-3.5 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
-            />
-          </div>
-          <div className="flex flex-wrap items-center gap-1 bg-slate-900 border border-slate-800 p-1 rounded-xl text-xs shrink-0">
-            {(
-              [
-                { id: 'all', label: 'Все' },
-                { id: 'active', label: 'Активные' },
-                { id: 'disabled', label: 'Отключённые' },
-                { id: 'locked', label: 'С шифром' },
-              ] as const
-            ).map((f) => (
-              <button
-                key={f.id}
-                type="button"
-                onClick={() => setStatusFilter(f.id)}
-                className={`px-2.5 py-1 rounded-lg font-medium transition cursor-pointer ${
-                  statusFilter === f.id
-                    ? 'bg-blue-600 text-white'
-                    : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                {f.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {archiveView === 'archive' && (
-          <div className="flex items-center justify-between gap-2 bg-slate-900/90 border border-slate-700/80 rounded-xl px-3.5 py-2 text-xs text-slate-300">
-            <div className="flex items-center gap-2">
-              <Archive className="w-4 h-4 text-sky-400 shrink-0" />
-              <span>
-                Архив скрывает лицензии из основного списка, чтобы они не мешались. <b>Ключи не отключаются</b> — вы можете продолжать их редактировать, загружать расчёт себе и возвращать обратно.
-              </span>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Список пар лицензий */}
-      {isLoadingCloud ? (
-        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-10 text-center text-xs text-slate-400 flex items-center justify-center gap-2">
-          <RefreshCw className="w-4 h-4 animate-spin" />
-          <span>Загрузка лицензий из Firebase...</span>
-        </div>
-      ) : pairGroups.length === 0 ? (
-        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-10 text-center text-xs text-slate-400 space-y-2">
-          <p>
-            {archiveView === 'archive'
-              ? pairCounts.archived === 0
-                ? 'Архив пуст. Нажмите «В архив» на любой паре лицензий, чтобы скрыть её из основного списка без отключения.'
-                : 'В архиве ничего не найдено по текущему фильтру.'
-              : 'Лицензий пока нет или ничего не найдено по фильтру.'}
-          </p>
-          {archiveView === 'main' && isCloudAdmin && records.length === 0 && (
-            <p className="text-slate-500">
-              Создайте первую пару лицензий выше или нажмите «Импорт 10 встроенных ключей».
-            </p>
-          )}
-        </div>
-      ) : (
-        <div className="space-y-3">
-          {pairGroups.map((group) => {
-            const pairItems = [group.cipher, group.basement].filter(
-              Boolean
-            ) as ManagedLicenseRecord[];
-            const allActive = pairItems.length > 0 && pairItems.every((i) => i.active);
-            const isConfirmingDel = confirmDeletePairId === group.pairId;
-            const isRenaming = renamingPairId === group.pairId;
-            const isTeplofiz = group.subject === 'teplofiz';
-            const isTguGroup = group.subject === 'tgu';
-            const isSingleTguGroup = isTguGroup && !group.basement;
-
-            const renderScopeCard = (scope: LicenseScope, rec?: ManagedLicenseRecord) => {
-              if (!rec) {
-                return (
-                  <div className="bg-slate-950/40 border border-dashed border-slate-800 rounded-xl p-3 text-xs text-slate-500 flex items-center justify-center">
-                    Нет ключа ({scope === 'cipher' ? (isTeplofiz ? 'Шифр' : 'Ключ 1') : isTeplofiz ? 'Подвал' : 'Ключ 2'})
-                  </div>
-                );
-              }
-              const isRevealed = Boolean(revealedKeys[rec.keyHash]);
-              const isBusy = busyHash !== null && busyHash.includes(rec.keyHash);
-
-              return (
-                <div
-                  className={`bg-slate-950/75 border rounded-xl p-3.5 space-y-2.5 transition ${
-                    rec.active ? 'border-slate-800' : 'border-rose-900/60 opacity-75'
+                  data-testid="admin-create-mode-legacy"
+                  onClick={() => setCreateMode('legacy')}
+                  className={`px-2.5 py-1 rounded-lg font-semibold transition cursor-pointer ${
+                    createMode === 'legacy'
+                      ? 'bg-slate-700 text-white shadow'
+                      : 'text-slate-400 hover:text-white'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <span className="text-xs font-bold text-white">
-                      {isTeplofiz
-                        ? scope === 'cipher'
-                          ? '1. Ключ на шифр'
-                          : '2. Ключ на подвал'
-                        : isTguGroup
-                        ? 'Единый ключ ТГУ (все расчёты и отчёт Word)'
-                        : scope === 'cipher'
-                        ? '1. Основной ключ'
-                        : '2. Дополнительный ключ'}
+                  Старый формат
+                </button>
+              </div>
+            </div>
+
+            {createMode === 'unified' ? (
+              <div className="space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                  <input
+                    type="text"
+                    value={newOwnerName}
+                    onChange={(e) => setNewOwnerName(e.target.value)}
+                    placeholder="Имя / ФИО студента *"
+                    maxLength={120}
+                    required
+                    data-testid="admin-new-owner-input"
+                    className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                  <input
+                    type="text"
+                    value={newOwnerTelegram}
+                    onChange={(e) => setNewOwnerTelegram(e.target.value)}
+                    placeholder="Telegram (@username или t.me/...)"
+                    maxLength={65}
+                    data-testid="admin-new-telegram-input"
+                    className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                  <input
+                    type="tel"
+                    value={newOwnerPhone}
+                    onChange={(e) => setNewOwnerPhone(e.target.value)}
+                    placeholder="Телефон (+375... / +7...)"
+                    maxLength={32}
+                    data-testid="admin-new-phone-input"
+                    className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                  <input
+                    type="text"
+                    value={newOwnerNotes}
+                    onChange={(e) => setNewOwnerNotes(e.target.value)}
+                    placeholder="Группа / заметка"
+                    maxLength={300}
+                    className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                </div>
+
+                {/* Пресеты и 5 независимых флагов расчётов */}
+                <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-200">
+                      Доступные расчёты по этому ключу (5 флагов):
                     </span>
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      {rec.isMaster && (
-                        <span className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200 border border-amber-400/50">
-                          <Crown className="w-2.5 h-2.5" />
-                          <span>МАСТЕР</span>
-                        </span>
-                      )}
-                      <span
-                        className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${
-                          rec.active
-                            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-                            : 'bg-rose-500/15 text-rose-300 border-rose-500/40'
-                        }`}
-                      >
-                        {rec.active ? 'Активна' : 'Отключена'}
-                      </span>
-                      <span
-                        className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border ${
-                          rec.activated
-                            ? 'bg-sky-500/15 text-sky-300 border-sky-500/30'
-                            : 'bg-slate-800 text-slate-400 border-slate-700'
-                        }`}
-                      >
-                        {rec.activated ? 'Активирована' : 'Не вводился'}
-                      </span>
-                      {rec.adminRevision > 0 && (
-                        <span
-                          className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30"
-                          title="Количество правок администратора"
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {CREATE_PRESETS.map((p) => (
+                        <button
+                          key={p.id}
+                          type="button"
+                          data-testid={`admin-create-preset-${p.id}`}
+                          onClick={() => setNewEnabledCalculations(getPresetCalculations(p.id))}
+                          className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-indigo-600 text-slate-200 hover:text-white border border-slate-700 text-[11px] font-semibold transition cursor-pointer"
                         >
-                          rev.{rec.adminRevision}
-                        </span>
-                      )}
+                          {p.label}
+                        </button>
+                      ))}
                     </div>
                   </div>
 
-                  {/* Код ключа */}
-                  <div className="flex items-center justify-between gap-2 bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5">
-                    <span className="font-mono text-xs text-slate-100 truncate">
-                      {isRevealed ? rec.keyCode : maskKey(rec.keyCode)}
-                    </span>
-                    <div className="flex items-center gap-1 shrink-0">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+                    {ALL_CALCULATION_KEYS.map((calcKey) => {
+                      const def = CALCULATION_DEFINITIONS[calcKey];
+                      const checked = Boolean(newEnabledCalculations[calcKey]);
+                      return (
+                        <label
+                          key={calcKey}
+                          data-testid={`admin-create-calc-${calcKey}`}
+                          className={`flex items-start gap-2 px-2.5 py-2 rounded-xl border text-[11px] cursor-pointer transition ${
+                            checked
+                              ? 'bg-emerald-950/40 border-emerald-500/50 text-emerald-100'
+                              : 'bg-slate-900/70 border-slate-800 text-slate-400 hover:border-slate-700'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() =>
+                              setNewEnabledCalculations((prev) => ({
+                                ...prev,
+                                [calcKey]: !prev[calcKey],
+                              }))
+                            }
+                            className="mt-0.5"
+                          />
+                          <div className="min-w-0">
+                            <div className="font-bold">{def.shortLabel}</div>
+                            <div className="text-[10px] opacity-80 leading-snug">{def.label}</div>
+                          </div>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={isCreating || !newOwnerName.trim()}
+                    data-testid="admin-create-pair-btn"
+                    className="py-2.5 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold shadow-lg shadow-emerald-950/40 flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <KeyRound className="w-4 h-4" />
+                    <span>{isCreating ? 'Создание...' : 'Создать единый ключ'}</span>
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center gap-1 bg-slate-950 border border-slate-800 p-1 rounded-xl text-xs w-fit">
+                  {SUBJECT_LIST.map((subj) => {
+                    const info = SUBJECTS_INFO[subj];
+                    const isSelected = newPairSubject === subj;
+                    return (
                       <button
+                        key={subj}
                         type="button"
-                        onClick={() =>
-                          setRevealedKeys((prev) => ({
-                            ...prev,
-                            [rec.keyHash]: !prev[rec.keyHash],
-                          }))
-                        }
-                        title={isRevealed ? 'Скрыть ключ' : 'Показать ключ'}
-                        className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
+                        data-testid={`admin-create-subject-${subj}`}
+                        onClick={() => setNewPairSubject(subj)}
+                        className={`px-2.5 py-1 rounded-lg font-semibold transition cursor-pointer ${
+                          isSelected
+                            ? 'bg-emerald-600 text-white shadow'
+                            : 'text-slate-400 hover:text-white'
+                        }`}
                       >
-                        {isRevealed ? (
-                          <EyeOff className="w-3.5 h-3.5" />
-                        ) : (
-                          <Eye className="w-3.5 h-3.5" />
-                        )}
+                        {info.label}
                       </button>
+                    );
+                  })}
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <input
+                    type="text"
+                    value={newOwnerName}
+                    onChange={(e) => setNewOwnerName(e.target.value)}
+                    placeholder="Имя / ФИО студента (обязательно)"
+                    maxLength={120}
+                    required
+                    data-testid="admin-new-owner-input"
+                    className="bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                  <input
+                    type="text"
+                    value={newOwnerNotes}
+                    onChange={(e) => setNewOwnerNotes(e.target.value)}
+                    placeholder="Группа / заметка (необязательно)"
+                    maxLength={300}
+                    className="bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                  <button
+                    type="submit"
+                    disabled={isCreating || !newOwnerName.trim()}
+                    data-testid="admin-create-pair-btn"
+                    className="py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold shadow-lg shadow-emerald-950/40 flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <KeyRound className="w-4 h-4" />
+                    <span>
+                      {isCreating
+                        ? 'Создание...'
+                        : `Создать (${SUBJECTS_INFO[newPairSubject].label})`}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Карточка только что созданного ключа */}
+            {lastCreatedPair && (
+              <div
+                data-testid="admin-created-pair-card"
+                className="mt-3 bg-emerald-950/40 border border-emerald-500/50 rounded-xl p-4 space-y-2.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-bold text-emerald-300 flex items-center gap-1.5 flex-wrap">
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>
+                      {lastCreatedPair.basementCode
+                        ? `Созданы ключи для «${lastCreatedPair.ownerName}»`
+                        : `Создан ${lastCreatedPair.isUnified ? 'единый ключ' : 'ключ'} для «${lastCreatedPair.ownerName}»`}{' '}
+                      ({lastCreatedPair.mode === 'cloud' ? 'Firebase' : 'локально'}):
+                    </span>
+                    {lastCreatedPair.enabledCalculations ? (
+                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-200 border border-emerald-500/40">
+                        {formatCalculationsSummary(lastCreatedPair.enabledCalculations)}
+                      </span>
+                    ) : (
+                      <span
+                        className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${getSubjectBadgeClasses(
+                          lastCreatedPair.subject
+                        )}`}
+                      >
+                        {SUBJECTS_INFO[lastCreatedPair.subject].label}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const txt = lastCreatedPair.basementCode
+                          ? `Предмет: ${SUBJECTS_INFO[lastCreatedPair.subject].label}\nПользователь: ${lastCreatedPair.ownerName}\nКлюч 1: ${lastCreatedPair.cipherCode}\nКлюч 2: ${lastCreatedPair.basementCode}`
+                          : `Пользователь: ${lastCreatedPair.ownerName}\nКлюч: ${lastCreatedPair.cipherCode}${
+                              lastCreatedPair.enabledCalculations
+                                ? `\nДоступ: ${formatCalculationsSummary(lastCreatedPair.enabledCalculations)}`
+                                : ''
+                            }`;
+                        void copyText('new-both', txt);
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                    >
+                      {copiedId === 'new-both' ? (
+                        <Check className="w-3 h-3" />
+                      ) : (
+                        <Copy className="w-3 h-3" />
+                      )}
+                      <span>
+                        {copiedId === 'new-both'
+                          ? 'Скопировано'
+                          : lastCreatedPair.basementCode
+                          ? 'Скопировать оба'
+                          : 'Скопировать ключ'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setLastCreatedPair(null)}
+                      className="text-slate-400 hover:text-white cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+                <div
+                  className={`grid grid-cols-1 ${
+                    lastCreatedPair.basementCode ? 'sm:grid-cols-2' : ''
+                  } gap-2 text-xs`}
+                >
+                  <div className="bg-slate-950/80 border border-slate-800 rounded-lg px-3 py-2 flex items-center justify-between gap-2">
+                    <div>
+                      <span className="text-slate-400 text-[10px] block">
+                        {lastCreatedPair.isUnified
+                          ? 'Единый ключ (UNI-...):'
+                          : lastCreatedPair.subject === 'teplofiz'
+                          ? 'Ключ на шифр (C-...):'
+                          : lastCreatedPair.subject === 'tgu'
+                          ? 'Единый ключ ТГУ:'
+                          : 'Ключ 1 (E-...):'}
+                      </span>
+                      <span className="font-mono font-bold text-white">
+                        {lastCreatedPair.cipherCode}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void copyText('new-c', lastCreatedPair.cipherCode)}
+                      className="p-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                    >
+                      {copiedId === 'new-c' ? (
+                        <Check className="w-3.5 h-3.5 text-emerald-400" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                  </div>
+                  {lastCreatedPair.basementCode && (
+                    <div className="bg-slate-950/80 border border-slate-800 rounded-lg px-3 py-2 flex items-center justify-between gap-2">
+                      <div>
+                        <span className="text-slate-400 text-[10px] block">
+                          {lastCreatedPair.subject === 'teplofiz'
+                            ? 'Ключ на подвал (B-...):'
+                            : 'Ключ 2 (E-...):'}
+                        </span>
+                        <span className="font-mono font-bold text-white">
+                          {lastCreatedPair.basementCode}
+                        </span>
+                      </div>
                       <button
                         type="button"
-                        onClick={() => void copyText(rec.keyHash, rec.keyCode)}
-                        title="Скопировать ключ"
-                        className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
+                        onClick={() => void copyText('new-b', lastCreatedPair.basementCode!)}
+                        className="p-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
                       >
-                        {copiedId === rec.keyHash ? (
+                        {copiedId === 'new-b' ? (
                           <Check className="w-3.5 h-3.5 text-emerald-400" />
                         ) : (
                           <Copy className="w-3.5 h-3.5" />
                         )}
                       </button>
                     </div>
-                  </div>
-
-                  {/* Статус фиксации / предметной изоляции */}
-                  <div className="text-[11px] bg-slate-900/60 border border-slate-800/80 rounded-lg px-2.5 py-1.5 space-y-0.5">
-                    {!isTeplofiz && !isTguGroup ? (
-                      <div className="text-slate-300">
-                        Только для приложения «{SUBJECTS_INFO[group.subject].label}».
-                        {rec.isMaster ? ' Статус: мастер-ключ.' : ''}
-                      </div>
-                    ) : rec.isMaster ? (
-                      <div className="text-amber-300 font-semibold flex items-center gap-1">
-                        <Crown className="w-3 h-3 shrink-0" />
-                        <span>Мастер-ключ: фиксация варианта отключена</span>
-                      </div>
-                    ) : rec.locked ? (
-                      <>
-                        <div className="text-amber-300 font-semibold flex items-center gap-1">
-                          <Lock className="w-3 h-3 shrink-0" />
-                          <span>
-                            {isTguGroup
-                              ? 'Вариант ТГУ зафиксирован'
-                              : scope === 'cipher'
-                              ? 'Шифр зафиксирован'
-                              : 'Подвал зафиксирован'}
-                          </span>
-                        </div>
-                        <div className="font-mono text-slate-200 break-words">
-                          {rec.rawCipherPreview ||
-                            (scope === 'cipher'
-                              ? rec.cipherSnapshot?.rawCipher || 'Сохранённый расчёт'
-                              : formatBasementPreview(rec.basementOverrides))}
-                        </div>
-                      </>
-                    ) : (
-                      <div className="text-slate-400">
-                        {isTguGroup
-                          ? 'Вариант ТГУ ещё не зафиксирован кнопкой «Рассчитать»'
-                          : scope === 'cipher'
-                          ? 'Шифр ещё не зафиксирован пользователем'
-                          : 'Параметры подвала ещё не зафиксированы'}
-                      </div>
-                    )}
-                    {rec.updatedAt && (
-                      <div className="text-[10px] text-slate-500">
-                        Обновлено: {formatDateShort(rec.updatedAt)}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Кнопки управления */}
-                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                    {isTeplofiz && onLoadIntoWorkspace && (
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() =>
-                          onLoadIntoWorkspace({
-                            ownerName: group.ownerName,
-                            pairId: group.pairId,
-                            mode: activeMode,
-                            cipherRecord: group.cipher,
-                            basementRecord: group.basement,
-                            initialTab: scope === 'basement' ? 'basement' : 'task',
-                          })
-                        }
-                        title="Открыть расчёт пользователя в основном калькуляторе для полной правки"
-                        className="px-2.5 py-1.5 rounded-lg bg-sky-600/20 hover:bg-sky-600/35 text-sky-200 border border-sky-500/40 text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
-                      >
-                        <FolderInput className="w-3 h-3" />
-                        <span>Загрузить себе</span>
-                      </button>
-                    )}
-                    {isTeplofiz && (
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => openParamEditor(rec)}
-                        data-testid={`admin-edit-btn-${scope}`}
-                        className="flex-1 min-w-[115px] px-2.5 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/35 text-indigo-200 border border-indigo-500/40 text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
-                      >
-                        <Sliders className="w-3 h-3" />
-                        <span>Параметры</span>
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      disabled={isUpdatingMaster || isBusy}
-                      data-testid={`admin-master-key-${rec.keyHash}`}
-                      onClick={() => void handleToggleMasterKey(rec)}
-                      title={
-                        rec.isMaster
-                          ? 'Снять статус мастер-ключа'
-                          : `Назначить мастер-ключом для «${SUBJECTS_INFO[rec.subject].label}» (до 3 на предмет)`
-                      }
-                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border flex items-center gap-1 cursor-pointer disabled:opacity-50 ${
-                        rec.isMaster
-                          ? 'bg-amber-500/25 hover:bg-amber-500/35 text-amber-200 border-amber-400/60'
-                          : 'bg-slate-900 hover:bg-amber-950/50 text-slate-300 hover:text-amber-200 border-slate-700 hover:border-amber-500/40'
-                      }`}
-                    >
-                      <Crown className="w-3 h-3" />
-                      <span>{rec.isMaster ? 'Снять мастер' : 'Мастер'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => void handleToggleActive([rec], !rec.active)}
-                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border flex items-center gap-1 cursor-pointer disabled:opacity-50 ${
-                        rec.active
-                          ? 'bg-rose-950/40 hover:bg-rose-900/50 text-rose-300 border-rose-700/50'
-                          : 'bg-emerald-950/40 hover:bg-emerald-900/50 text-emerald-300 border-emerald-700/50'
-                      }`}
-                    >
-                      <Power className="w-3 h-3" />
-                      <span>{rec.active ? 'Откл.' : 'Вкл.'}</span>
-                    </button>
-                    {(isTeplofiz || isTguGroup) && rec.locked && (
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => void handleUnlockCipherForRecord(rec)}
-                        title="Снять фиксацию (пользователь сможет выбрать новый вариант и заново нажать «Рассчитать»)"
-                        className="px-2 py-1.5 rounded-lg bg-amber-950/40 hover:bg-amber-900/50 text-amber-300 border border-amber-700/50 text-[11px] font-medium flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                      >
-                        <RotateCcw className="w-3 h-3" />
-                        <span>Снять фиксацию</span>
-                      </button>
-                    )}
-                  </div>
-                </div>
-              );
-            };
-
-            return (
-              <div
-                key={group.pairId}
-                className={`rounded-2xl p-4 space-y-3 border transition ${
-                  group.isMaster
-                    ? 'bg-amber-950/15 border-amber-500/60 ring-1 ring-amber-500/20'
-                    : group.archived
-                    ? 'bg-slate-900/80 border-slate-700/80'
-                    : 'bg-slate-900 border-slate-800'
-                }`}
-              >
-                {/* Заголовок пары */}
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2.5 border-b border-slate-800">
-                  {isRenaming ? (
-                    <div className="flex flex-wrap items-center gap-2 flex-1">
-                      <input
-                        type="text"
-                        value={renameValue}
-                        onChange={(e) => setRenameValue(e.target.value)}
-                        className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-white"
-                        placeholder="Имя"
-                      />
-                      <input
-                        type="text"
-                        value={renameNotes}
-                        onChange={(e) => setRenameNotes(e.target.value)}
-                        className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-white"
-                        placeholder="Заметка / группа"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => void handleSaveRename(group)}
-                        className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-xs font-semibold cursor-pointer"
-                      >
-                        Сохранить
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setRenamingPairId(null)}
-                        className="px-2 py-1 rounded-lg bg-slate-800 text-slate-300 text-xs cursor-pointer"
-                      >
-                        Отмена
-                      </button>
-                    </div>
-                  ) : (
-                    <div className="flex items-center gap-2 flex-wrap min-w-0">
-                      <UserCheck className="w-4 h-4 text-blue-400 shrink-0" />
-                      <span
-                        className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${getSubjectBadgeClasses(
-                          group.subject
-                        )}`}
-                      >
-                        {SUBJECTS_INFO[group.subject].label}
-                      </span>
-                      <span className="text-sm font-bold text-white truncate">
-                        {group.ownerName}
-                      </span>
-                      {group.notes && (
-                        <span className="text-xs text-slate-400 truncate">({group.notes})</span>
-                      )}
-                      {group.isMaster && (
-                        <span className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200 border border-amber-400/50">
-                          <Crown className="w-3 h-3 text-amber-300" />
-                          <span>
-                            МАСТЕР{group.masterCount > 1 ? ` (${group.masterCount})` : ''}
-                          </span>
-                        </span>
-                      )}
-                      {group.archived && (
-                        <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-800 text-sky-300 border border-slate-600">
-                          <Archive className="w-2.5 h-2.5" />
-                          <span>в архиве · работает</span>
-                        </span>
-                      )}
-                      {group.isBuiltIn && (
-                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700">
-                          встроенный
-                        </span>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setRenamingPairId(group.pairId);
-                          setRenameValue(group.ownerName);
-                          setRenameNotes(group.notes);
-                        }}
-                        title="Изменить имя и заметку"
-                        className="p-1 text-slate-500 hover:text-slate-200 cursor-pointer"
-                      >
-                        <Pencil className="w-3 h-3" />
-                      </button>
-                    </div>
                   )}
+                </div>
+              </div>
+            )}
+          </form>
 
-                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                    {isTeplofiz && onLoadIntoWorkspace && (group.cipher || group.basement) && (
-                      <button
-                        type="button"
-                        data-testid={`admin-load-pair-${group.pairId}`}
-                        onClick={() =>
-                          onLoadIntoWorkspace({
-                            ownerName: group.ownerName,
-                            pairId: group.pairId,
-                            mode: activeMode,
-                            cipherRecord: group.cipher,
-                            basementRecord: group.basement,
-                            initialTab: group.cipher ? 'task' : 'basement',
-                          })
-                        }
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border flex items-center gap-1.5 cursor-pointer transition ${
-                          activeWorkspaceEditPairId === group.pairId
-                            ? 'bg-sky-500 text-white border-sky-400 shadow'
-                            : 'bg-sky-600/25 hover:bg-sky-600/40 text-sky-200 border-sky-500/50'
-                        }`}
-                      >
-                        <FolderInput className="w-3.5 h-3.5" />
-                        <span>
-                          {activeWorkspaceEditPairId === group.pairId
-                            ? 'Открыт в калькуляторе'
-                            : 'Загрузить расчёт себе'}
+          {/* Переключатель Основные / Архив + фильтр по приложению + поиск по имени, контактам и ключу */}
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex items-center gap-1 bg-slate-900 border border-slate-800 p-1 rounded-xl text-xs">
+                <button
+                  type="button"
+                  onClick={() => setArchiveView('main')}
+                  data-testid="admin-view-main-btn"
+                  className={`px-3 py-1.5 rounded-lg font-semibold transition flex items-center gap-1.5 cursor-pointer ${
+                    archiveView === 'main'
+                      ? 'bg-blue-600 text-white shadow'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span>Основные</span>
+                  <span
+                    className={`text-[10px] font-mono px-1.5 py-0.2 rounded ${
+                      archiveView === 'main' ? 'bg-blue-500/50 text-white' : 'bg-slate-800 text-slate-300'
+                    }`}
+                  >
+                    {pairCounts.main}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setArchiveView('archive')}
+                  data-testid="admin-view-archive-btn"
+                  className={`px-3 py-1.5 rounded-lg font-semibold transition flex items-center gap-1.5 cursor-pointer ${
+                    archiveView === 'archive'
+                      ? 'bg-slate-700 text-white shadow'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <Archive className="w-3.5 h-3.5" />
+                  <span>Архив</span>
+                  <span
+                    className={`text-[10px] font-mono px-1.5 py-0.2 rounded ${
+                      archiveView === 'archive'
+                        ? 'bg-slate-600 text-white'
+                        : 'bg-slate-800 text-slate-300'
+                    }`}
+                  >
+                    {pairCounts.archived}
+                  </span>
+                </button>
+              </div>
+
+              <div className="inline-flex flex-wrap items-center gap-1 bg-slate-900 border border-slate-800 p-1 rounded-xl text-xs">
+                <button
+                  type="button"
+                  data-testid="admin-app-filter-all"
+                  onClick={() => setAppFilter('all')}
+                  className={`px-2.5 py-1 rounded-lg font-medium transition cursor-pointer ${
+                    appFilter === 'all'
+                      ? 'bg-slate-700 text-white'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Все приложения
+                </button>
+                {APP_LIST.map((appId) => (
+                  <button
+                    key={appId}
+                    type="button"
+                    data-testid={`admin-app-filter-${appId}`}
+                    onClick={() => setAppFilter(appId)}
+                    className={`px-2.5 py-1 rounded-lg font-medium transition flex items-center gap-1.5 cursor-pointer ${
+                      appFilter === appId
+                        ? 'bg-blue-600 text-white'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <span>{APP_DEFINITIONS[appId].label}</span>
+                    <span className="text-[10px] font-mono opacity-80">
+                      {pairCounts.byApp[appId]}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+              <div className="relative flex-1">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder={
+                    archiveView === 'archive'
+                      ? 'Поиск в архиве по имени, Telegram, телефону, ключу...'
+                      : 'Поиск по имени, Telegram, телефону, ключу, шифру или заметке...'
+                  }
+                  className="w-full bg-slate-900 border border-slate-800 rounded-xl pl-9 pr-3.5 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+              </div>
+              <div className="flex flex-wrap items-center gap-1 bg-slate-900 border border-slate-800 p-1 rounded-xl text-xs shrink-0">
+                {(
+                  [
+                    { id: 'all', label: 'Все' },
+                    { id: 'active', label: 'Активные' },
+                    { id: 'disabled', label: 'Отключённые' },
+                    { id: 'locked', label: 'С фиксацией' },
+                    {
+                      id: 'with_requests',
+                      label: `С запросами (${pairCounts.withRequests})`,
+                    },
+                  ] as const
+                ).map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    data-testid={`admin-status-filter-${f.id}`}
+                    onClick={() => setStatusFilter(f.id)}
+                    className={`px-2.5 py-1 rounded-lg font-medium transition cursor-pointer ${
+                      statusFilter === f.id
+                        ? f.id === 'with_requests'
+                          ? 'bg-sky-600 text-white'
+                          : 'bg-blue-600 text-white'
+                        : f.id === 'with_requests' && pairCounts.withRequests > 0
+                        ? 'text-sky-300 hover:text-white bg-sky-950/40'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {archiveView === 'archive' && (
+              <div className="flex items-center justify-between gap-2 bg-slate-900/90 border border-slate-700/80 rounded-xl px-3.5 py-2 text-xs text-slate-300">
+                <div className="flex items-center gap-2">
+                  <Archive className="w-4 h-4 text-sky-400 shrink-0" />
+                  <span>
+                    Архив скрывает лицензии из основного списка. <b>Ключи не отключаются</b> — вы можете редактировать права и контакты или вернуть запись обратно.
+                  </span>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Список лицензий */}
+          {isLoadingCloud ? (
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-10 text-center text-xs text-slate-400 flex items-center justify-center gap-2">
+              <RefreshCw className="w-4 h-4 animate-spin" />
+              <span>Загрузка лицензий из Firebase...</span>
+            </div>
+          ) : pairGroups.length === 0 ? (
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-10 text-center text-xs text-slate-400 space-y-2">
+              <p>
+                {archiveView === 'archive'
+                  ? pairCounts.archived === 0
+                    ? 'Архив пуст. Нажмите «В архив» на любой записи, чтобы скрыть её без отключения.'
+                    : 'В архиве ничего не найдено по текущему фильтру.'
+                  : 'Лицензий пока нет или ничего не найдено по фильтру.'}
+              </p>
+              {archiveView === 'main' && isCloudAdmin && records.length === 0 && (
+                <p className="text-slate-500">
+                  Создайте первый ключ выше или нажмите «Импорт 10 встроенных ключей».
+                </p>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {pairGroups.map((group) => {
+                const pairItems = [group.cipher, group.basement].filter(
+                  Boolean
+                ) as ManagedLicenseRecord[];
+                const allActive = pairItems.length > 0 && pairItems.every((i) => i.active);
+                const isConfirmingDel = confirmDeletePairId === group.pairId;
+                const isRenaming = renamingPairId === group.pairId;
+                const hasThermophysics = hasAnyAccessForApp(
+                  group.enabledCalculations,
+                  group.masterApps,
+                  'thermophysics',
+                  group.isMaster,
+                  group.subject
+                );
+                const isSingleCard =
+                  group.isUnified || !group.basement;
+                const coveredApps = getAppsCoveredByLicense(
+                  group.enabledCalculations,
+                  group.masterApps
+                );
+                const tgHref = getSafeLicenseTelegramUrl(group.telegram);
+                const telHref = getSafeTelHref(group.phone);
+
+                const renderScopeCard = (scope: LicenseScope, rec?: ManagedLicenseRecord) => {
+                  if (!rec) {
+                    return (
+                      <div className="bg-slate-950/40 border border-dashed border-slate-800 rounded-xl p-3 text-xs text-slate-500 flex items-center justify-center">
+                        Нет ключа ({scope === 'cipher' ? 'Основной' : 'Дополнительный'})
+                      </div>
+                    );
+                  }
+                  const isRevealed = Boolean(revealedKeys[rec.keyHash]);
+                  const isBusy = busyHash !== null && busyHash.includes(rec.keyHash);
+                  const recCalcs = normalizeEnabledCalculations(rec.enabledCalculations, {
+                    subject: rec.subject,
+                    scope: rec.scope,
+                    keyCode: rec.keyCode,
+                    pairId: rec.pairId,
+                  });
+                  const recMasterApps = normalizeMasterApps(rec.masterApps, rec.isMaster, rec.subject);
+                  const recSupportsTf =
+                    recCalcs.thermophysics_1 ||
+                    recCalcs.thermophysics_2 ||
+                    recMasterApps.includes('thermophysics') ||
+                    rec.subject === 'teplofiz';
+                  const recSupportsTgu =
+                    recCalcs.tgu_1 || recMasterApps.includes('tgu') || rec.subject === 'tgu';
+
+                  return (
+                    <div
+                      className={`bg-slate-950/75 border rounded-xl p-3.5 space-y-2.5 transition ${
+                        rec.active ? 'border-slate-800' : 'border-rose-900/60 opacity-75'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <span className="text-xs font-bold text-white">
+                          {group.isUnified
+                            ? 'Единый ключ доступа (UNI-...)'
+                            : rec.subject === 'teplofiz'
+                            ? scope === 'cipher'
+                              ? '1. Ключ на шифр'
+                              : '2. Ключ на подвал'
+                            : rec.subject === 'tgu'
+                            ? 'Ключ ТГУ'
+                            : scope === 'cipher'
+                            ? '1. Ключ Экологии'
+                            : '2. Ключ Экологии'}
                         </span>
-                      </button>
-                    )}
-                    {group.cipher && group.basement && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void copyText(
-                            `pair-${group.pairId}`,
-                            `Предмет: ${SUBJECTS_INFO[group.subject].label}\nПользователь: ${group.ownerName}\n${
-                              isTeplofiz ? 'Ключ на шифр' : 'Ключ 1'
-                            }: ${group.cipher!.keyCode}\n${
-                              isTeplofiz ? 'Ключ на подвал' : 'Ключ 2'
-                            }: ${group.basement!.keyCode}`
-                          )
-                        }
-                        className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[11px] font-medium flex items-center gap-1 cursor-pointer"
-                      >
-                        {copiedId === `pair-${group.pairId}` ? (
-                          <Check className="w-3 h-3 text-emerald-400" />
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {recMasterApps.map((mApp) => (
+                            <span
+                              key={mApp}
+                              className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200 border border-amber-400/50"
+                            >
+                              <Crown className="w-2.5 h-2.5" />
+                              <span>МАСТЕР: {APP_DEFINITIONS[mApp].shortLabel}</span>
+                            </span>
+                          ))}
+                          <span
+                            className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${
+                              rec.active
+                                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                                : 'bg-rose-500/15 text-rose-300 border-rose-500/40'
+                            }`}
+                          >
+                            {rec.active ? 'Активна' : 'Отключена'}
+                          </span>
+                          <span
+                            className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border ${
+                              rec.activated
+                                ? 'bg-sky-500/15 text-sky-300 border-sky-500/30'
+                                : 'bg-slate-800 text-slate-400 border-slate-700'
+                            }`}
+                          >
+                            {rec.activated ? 'Активирована' : 'Не вводился'}
+                          </span>
+                          {rec.adminRevision > 0 && (
+                            <span
+                              className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30"
+                              title="Количество правок администратора"
+                            >
+                              rev.{rec.adminRevision}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Код ключа */}
+                      <div className="flex items-center justify-between gap-2 bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5">
+                        <span className="font-mono text-xs text-slate-100 truncate">
+                          {isRevealed ? rec.keyCode : maskKey(rec.keyCode)}
+                        </span>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setRevealedKeys((prev) => ({
+                                ...prev,
+                                [rec.keyHash]: !prev[rec.keyHash],
+                              }))
+                            }
+                            title={isRevealed ? 'Скрыть ключ' : 'Показать ключ'}
+                            className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
+                          >
+                            {isRevealed ? (
+                              <EyeOff className="w-3.5 h-3.5" />
+                            ) : (
+                              <Eye className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void copyText(rec.keyHash, rec.keyCode)}
+                            title="Скопировать ключ"
+                            className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
+                          >
+                            {copiedId === rec.keyHash ? (
+                              <Check className="w-3.5 h-3.5 text-emerald-400" />
+                            ) : (
+                              <Copy className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Быстрое переключение 5 гранулярных флагов расчётов */}
+                      <div className="space-y-1">
+                        <div className="text-[10px] text-slate-400">
+                          Доступные расчёты (нажмите для вкл./откл.):
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {ALL_CALCULATION_KEYS.map((calcKey) => {
+                            const enabled = Boolean(recCalcs[calcKey]);
+                            return (
+                              <button
+                                key={calcKey}
+                                type="button"
+                                disabled={isBusy}
+                                data-testid={`admin-calc-chip-${rec.keyHash}-${calcKey}`}
+                                onClick={() => void handleToggleCalculationFlag(rec, calcKey)}
+                                title={`${CALCULATION_DEFINITIONS[calcKey].label} — нажмите, чтобы ${
+                                  enabled ? 'отключить' : 'включить'
+                                }`}
+                                className={`px-2 py-1 rounded-lg text-[10px] font-bold border transition cursor-pointer disabled:opacity-50 ${
+                                  enabled
+                                    ? 'bg-emerald-500/20 text-emerald-200 border-emerald-500/50 hover:bg-emerald-500/30'
+                                    : 'bg-slate-900 text-slate-500 border-slate-800 hover:border-slate-600 hover:text-slate-300'
+                                }`}
+                              >
+                                {enabled ? '✓ ' : ''}
+                                {CALCULATION_DEFINITIONS[calcKey].shortLabel}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* Статус фиксации / мастер-доступа */}
+                      <div className="text-[11px] bg-slate-900/60 border border-slate-800/80 rounded-lg px-2.5 py-1.5 space-y-0.5">
+                        {recMasterApps.length > 0 ? (
+                          <div className="text-amber-300 font-semibold flex items-center gap-1 flex-wrap">
+                            <Crown className="w-3 h-3 shrink-0" />
+                            <span>
+                              Мастер-ключ для:{' '}
+                              {recMasterApps.map((a) => APP_DEFINITIONS[a].label).join(', ')}
+                            </span>
+                          </div>
+                        ) : rec.locked ? (
+                          <>
+                            <div className="text-amber-300 font-semibold flex items-center gap-1">
+                              <Lock className="w-3 h-3 shrink-0" />
+                              <span>
+                                {recSupportsTgu && !recSupportsTf
+                                  ? 'Вариант расчёта зафиксирован'
+                                  : scope === 'cipher'
+                                  ? 'Шифр / вариант зафиксирован'
+                                  : 'Подвал зафиксирован'}
+                              </span>
+                            </div>
+                            <div className="font-mono text-slate-200 break-words">
+                              {rec.rawCipherPreview ||
+                                (scope === 'cipher'
+                                  ? isTguSnapshot(rec.cipherSnapshot)
+                                    ? formatTguVariantPreview(rec.cipherSnapshot)
+                                    : rec.cipherSnapshot?.rawCipher || 'Сохранённый расчёт'
+                                  : formatBasementPreview(rec.basementOverrides))}
+                            </div>
+                          </>
                         ) : (
-                          <Copy className="w-3 h-3" />
+                          <div className="text-slate-400">
+                            {recSupportsTgu || recSupportsTf
+                              ? 'Вариант / шифр ещё не зафиксирован'
+                              : `Доступ: ${formatCalculationsSummary(recCalcs)}`}
+                          </div>
                         )}
-                        <span>Оба ключа</span>
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      disabled={busyHash === `arch-${group.pairId}`}
-                      data-testid={`admin-archive-pair-${group.pairId}`}
-                      onClick={() => void handleToggleArchivePair(group, !group.archived)}
-                      title={
-                        group.archived
-                          ? 'Вернуть пару из архива в основной список'
-                          : 'Убрать в архив (ключи НЕ отключаются и остаются доступными для правок)'
-                      }
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border flex items-center gap-1 cursor-pointer transition disabled:opacity-50 ${
-                        group.archived
-                          ? 'bg-sky-950/50 hover:bg-sky-900/60 text-sky-200 border-sky-500/40'
-                          : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'
-                      }`}
-                    >
-                      {group.archived ? (
-                        <>
-                          <ArchiveRestore className="w-3 h-3" />
-                          <span>Из архива</span>
-                        </>
+                        {rec.updatedAt && (
+                          <div className="text-[10px] text-slate-500">
+                            Обновлено: {formatDateShort(rec.updatedAt)}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Кнопки управления ключом */}
+                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          data-testid={`admin-perm-btn-${rec.keyHash}`}
+                          onClick={() => setPermissionsRecord(rec)}
+                          className="px-2.5 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/35 text-emerald-200 border border-emerald-500/40 text-[11px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                        >
+                          <ShieldCheck className="w-3 h-3" />
+                          <span>Права и контакты</span>
+                        </button>
+
+                        {recSupportsTf && onLoadIntoWorkspace && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() =>
+                              onLoadIntoWorkspace({
+                                ownerName: group.ownerName,
+                                pairId: group.pairId,
+                                mode: activeMode,
+                                cipherRecord: group.cipher,
+                                basementRecord: group.basement,
+                                initialTab: scope === 'basement' ? 'basement' : 'task',
+                              })
+                            }
+                            title="Открыть расчёт пользователя в основном калькуляторе"
+                            className="px-2.5 py-1.5 rounded-lg bg-sky-600/20 hover:bg-sky-600/35 text-sky-200 border border-sky-500/40 text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
+                          >
+                            <FolderInput className="w-3 h-3" />
+                            <span>Загрузить себе</span>
+                          </button>
+                        )}
+                        {(recSupportsTf || recSupportsTgu) && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => openParamEditor(rec)}
+                            data-testid={`admin-edit-btn-${scope}`}
+                            className="px-2.5 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/35 text-indigo-200 border border-indigo-500/40 text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                          >
+                            <Sliders className="w-3 h-3" />
+                            <span>Параметры</span>
+                          </button>
+                        )}
+
+                        {/* Независимые кнопки Мастер для 3 приложений */}
+                        <div className="inline-flex items-center gap-1 bg-slate-900 border border-slate-800 rounded-lg p-0.5">
+                          {APP_LIST.map((appId) => {
+                            const activeHere = isMasterForApp(
+                              rec.masterApps,
+                              appId,
+                              rec.isMaster,
+                              rec.subject
+                            );
+                            return (
+                              <button
+                                key={appId}
+                                type="button"
+                                disabled={isUpdatingMaster || isBusy}
+                                data-testid={`admin-master-toggle-${rec.keyHash}-${appId}`}
+                                onClick={() => void handleToggleMasterKeyForApp(rec, appId)}
+                                title={
+                                  activeHere
+                                    ? `Снять мастер-статус для «${APP_DEFINITIONS[appId].label}»`
+                                    : `Назначить мастер-ключом для «${APP_DEFINITIONS[appId].label}» (до 3 на приложение)`
+                                }
+                                className={`px-2 py-1 rounded text-[10px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50 transition ${
+                                  activeHere
+                                    ? 'bg-amber-500/30 text-amber-200 border border-amber-400/60'
+                                    : 'text-slate-400 hover:text-amber-200 hover:bg-slate-800'
+                                }`}
+                              >
+                                <Crown className="w-2.5 h-2.5" />
+                                <span>{APP_DEFINITIONS[appId].shortLabel}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleToggleActive([rec], !rec.active)}
+                          className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border flex items-center gap-1 cursor-pointer disabled:opacity-50 ${
+                            rec.active
+                              ? 'bg-rose-950/40 hover:bg-rose-900/50 text-rose-300 border-rose-700/50'
+                              : 'bg-emerald-950/40 hover:bg-emerald-900/50 text-emerald-300 border-emerald-700/50'
+                          }`}
+                        >
+                          <Power className="w-3 h-3" />
+                          <span>{rec.active ? 'Откл.' : 'Вкл.'}</span>
+                        </button>
+                        {(recSupportsTf || recSupportsTgu) && rec.locked && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleUnlockCipherForRecord(rec)}
+                            title="Снять фиксацию варианта"
+                            className="px-2 py-1.5 rounded-lg bg-amber-950/40 hover:bg-amber-900/50 text-amber-300 border border-amber-700/50 text-[11px] font-medium flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            <span>Снять фиксацию</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                };
+
+                const groupRequests = pendingRequestsByPairId.get(group.pairId) || [];
+                const hasPendingRequests = groupRequests.length > 0;
+                const groupHistory = historyByPairId.get(group.pairId) || [];
+                const isHistoryExpanded = Boolean(expandedHistoryPairIds[group.pairId]);
+
+                return (
+                  <div
+                    key={group.pairId}
+                    data-testid={`license-group-${group.pairId}`}
+                    className={`rounded-2xl p-4 space-y-3 border transition ${
+                      hasPendingRequests
+                        ? 'bg-sky-950/20 border-sky-400 ring-2 ring-sky-500/35'
+                        : group.isMaster
+                        ? 'bg-amber-950/15 border-amber-500/60 ring-1 ring-amber-500/20'
+                        : group.archived
+                        ? 'bg-slate-900/80 border-slate-700/80'
+                        : 'bg-slate-900 border-slate-800'
+                    }`}
+                  >
+                    {/* Заголовок карточки пользователя */}
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2.5 border-b border-slate-800">
+                      {isRenaming ? (
+                        <div className="flex flex-wrap items-center gap-2 flex-1">
+                          <input
+                            type="text"
+                            value={renameValue}
+                            onChange={(e) => setRenameValue(e.target.value)}
+                            className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-white"
+                            placeholder="Имя"
+                          />
+                          <input
+                            type="text"
+                            value={renameTelegram}
+                            onChange={(e) => setRenameTelegram(e.target.value)}
+                            className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-white"
+                            placeholder="Telegram (@...)"
+                          />
+                          <input
+                            type="tel"
+                            value={renamePhone}
+                            onChange={(e) => setRenamePhone(e.target.value)}
+                            className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-white"
+                            placeholder="Телефон"
+                          />
+                          <input
+                            type="text"
+                            value={renameNotes}
+                            onChange={(e) => setRenameNotes(e.target.value)}
+                            className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-white"
+                            placeholder="Заметка / группа"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => void handleSaveRename(group)}
+                            className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-xs font-semibold cursor-pointer"
+                          >
+                            Сохранить
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setRenamingPairId(null)}
+                            className="px-2 py-1 rounded-lg bg-slate-800 text-slate-300 text-xs cursor-pointer"
+                          >
+                            Отмена
+                          </button>
+                        </div>
                       ) : (
-                        <>
-                          <Archive className="w-3 h-3" />
-                          <span>В архив</span>
-                        </>
+                        <div className="flex items-center gap-2 flex-wrap min-w-0">
+                          <UserCheck className="w-4 h-4 text-blue-400 shrink-0" />
+                          {coveredApps.length > 0 ? (
+                            coveredApps.map((appId) => (
+                              <span
+                                key={appId}
+                                className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${getAppBadgeClasses(
+                                  appId
+                                )}`}
+                              >
+                                {APP_DEFINITIONS[appId].shortLabel}
+                              </span>
+                            ))
+                          ) : (
+                            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded border bg-slate-800 text-slate-400 border-slate-700">
+                              Нет прав
+                            </span>
+                          )}
+                          <span className="text-sm font-bold text-white truncate">
+                            {group.ownerName}
+                          </span>
+                          {group.notes && (
+                            <span className="text-xs text-slate-400 truncate">({group.notes})</span>
+                          )}
+                          {group.telegram && (
+                            tgHref ? (
+                              <a
+                                href={tgHref}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-md bg-sky-950/60 text-sky-300 border border-sky-500/30 hover:text-sky-200"
+                              >
+                                <AtSign className="w-3 h-3" />
+                                <span>{group.telegram.replace(/^@/, '')}</span>
+                              </a>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-md bg-slate-800 text-slate-300">
+                                <AtSign className="w-3 h-3" />
+                                <span>{group.telegram}</span>
+                              </span>
+                            )
+                          )}
+                          {group.phone && (
+                            telHref ? (
+                              <a
+                                href={telHref}
+                                className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-md bg-emerald-950/60 text-emerald-300 border border-emerald-500/30 hover:text-emerald-200"
+                              >
+                                <Phone className="w-3 h-3" />
+                                <span>{group.phone}</span>
+                              </a>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-md bg-slate-800 text-slate-300">
+                                <Phone className="w-3 h-3" />
+                                <span>{group.phone}</span>
+                              </span>
+                            )
+                          )}
+                          {hasPendingRequests && (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-extrabold px-2 py-0.5 rounded bg-sky-500 text-slate-950 animate-pulse">
+                              <BellRing className="w-3 h-3" />
+                              <span>ЗАПРОС НА ИЗМЕНЕНИЕ ({groupRequests.length})</span>
+                            </span>
+                          )}
+                          {group.masterApps.length > 0 && (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200 border border-amber-400/50">
+                              <Crown className="w-3 h-3 text-amber-300" />
+                              <span>
+                                МАСТЕР ({group.masterApps.map((a) => APP_DEFINITIONS[a].shortLabel).join(', ')})
+                              </span>
+                            </span>
+                          )}
+                          {group.archived && (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-800 text-sky-300 border border-slate-600">
+                              <Archive className="w-2.5 h-2.5" />
+                              <span>в архиве · работает</span>
+                            </span>
+                          )}
+                          {group.isBuiltIn && (
+                            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700">
+                              встроенный
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRenamingPairId(group.pairId);
+                              setRenameValue(group.ownerName);
+                              setRenameNotes(group.notes);
+                              setRenameTelegram(group.telegram);
+                              setRenamePhone(group.phone);
+                            }}
+                            title="Изменить имя, контакты и заметку"
+                            className="p-1 text-slate-500 hover:text-slate-200 cursor-pointer"
+                          >
+                            <Pencil className="w-3 h-3" />
+                          </button>
+                        </div>
                       )}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleToggleActive(pairItems, !allActive)}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border cursor-pointer ${
-                        allActive
-                          ? 'bg-slate-800 hover:bg-rose-950/60 text-rose-300 border-slate-700'
-                          : 'bg-slate-800 hover:bg-emerald-950/60 text-emerald-300 border-slate-700'
-                      }`}
-                    >
-                      {pairItems.length === 1
-                        ? allActive
-                          ? 'Откл.'
-                          : 'Вкл.'
-                        : allActive
-                        ? 'Откл. обе'
-                        : 'Вкл. обе'}
-                    </button>
-                    {!isConfirmingDel ? (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeletePairId(group.pairId)}
-                        className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-950/70 text-slate-400 hover:text-rose-300 border border-slate-700 cursor-pointer"
-                        title="Удалить лицензию"
+
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        {hasThermophysics && onLoadIntoWorkspace && (group.cipher || group.basement) && (
+                          <button
+                            type="button"
+                            data-testid={`admin-load-pair-${group.pairId}`}
+                            onClick={() =>
+                              onLoadIntoWorkspace({
+                                ownerName: group.ownerName,
+                                pairId: group.pairId,
+                                mode: activeMode,
+                                cipherRecord: group.cipher,
+                                basementRecord: group.basement,
+                                initialTab: group.cipher ? 'task' : 'basement',
+                              })
+                            }
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border flex items-center gap-1.5 cursor-pointer transition ${
+                              activeWorkspaceEditPairId === group.pairId
+                                ? 'bg-sky-500 text-white border-sky-400 shadow'
+                                : 'bg-sky-600/25 hover:bg-sky-600/40 text-sky-200 border-sky-500/50'
+                            }`}
+                          >
+                            <FolderInput className="w-3.5 h-3.5" />
+                            <span>
+                              {activeWorkspaceEditPairId === group.pairId
+                                ? 'Открыт в калькуляторе'
+                                : 'Загрузить расчёт себе'}
+                            </span>
+                          </button>
+                        )}
+                        {group.cipher && group.basement && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void copyText(
+                                `pair-${group.pairId}`,
+                                `Пользователь: ${group.ownerName}\nКлюч 1: ${group.cipher!.keyCode}\nКлюч 2: ${group.basement!.keyCode}`
+                              )
+                            }
+                            className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+                          >
+                            {copiedId === `pair-${group.pairId}` ? (
+                              <Check className="w-3 h-3 text-emerald-400" />
+                            ) : (
+                              <Copy className="w-3 h-3" />
+                            )}
+                            <span>Оба ключа</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={busyHash === `arch-${group.pairId}`}
+                          data-testid={`admin-archive-pair-${group.pairId}`}
+                          onClick={() => void handleToggleArchivePair(group, !group.archived)}
+                          title={
+                            group.archived
+                              ? 'Вернуть из архива в основной список'
+                              : 'Убрать в архив (ключи НЕ отключаются)'
+                          }
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border flex items-center gap-1 cursor-pointer transition disabled:opacity-50 ${
+                            group.archived
+                              ? 'bg-sky-950/50 hover:bg-sky-900/60 text-sky-200 border-sky-500/40'
+                              : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'
+                          }`}
+                        >
+                          {group.archived ? (
+                            <>
+                              <ArchiveRestore className="w-3 h-3" />
+                              <span>Из архива</span>
+                            </>
+                          ) : (
+                            <>
+                              <Archive className="w-3 h-3" />
+                              <span>В архив</span>
+                            </>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleActive(pairItems, !allActive)}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border cursor-pointer ${
+                            allActive
+                              ? 'bg-slate-800 hover:bg-rose-950/60 text-rose-300 border-slate-700'
+                              : 'bg-slate-800 hover:bg-emerald-950/60 text-emerald-300 border-slate-700'
+                          }`}
+                        >
+                          {pairItems.length === 1
+                            ? allActive
+                              ? 'Откл.'
+                              : 'Вкл.'
+                            : allActive
+                            ? 'Откл. обе'
+                            : 'Вкл. обе'}
+                        </button>
+                        {!isConfirmingDel ? (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeletePairId(group.pairId)}
+                            className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-950/70 text-slate-400 hover:text-rose-300 border border-slate-700 cursor-pointer"
+                            title="Удалить лицензию"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        ) : (
+                          <div className="flex items-center gap-1 bg-rose-950/70 border border-rose-500/50 rounded-lg px-2 py-0.5 text-[11px]">
+                            <span className="text-rose-200">Удалить?</span>
+                            <button
+                              type="button"
+                              onClick={() => void handleDeletePair(group)}
+                              className="text-rose-300 font-bold hover:text-white px-1 cursor-pointer"
+                            >
+                              Да
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeletePairId(null)}
+                              className="text-slate-300 hover:text-white px-1 cursor-pointer"
+                            >
+                              Нет
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Баннер активных запросов на изменение прямо внутри карточки лицензии */}
+                    {hasPendingRequests && (
+                      <div
+                        data-testid={`license-pending-requests-${group.pairId}`}
+                        className="bg-sky-950/45 border border-sky-400/60 rounded-xl p-3.5 space-y-2.5"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                        {groupRequests.map((req) => {
+                          const targetRec = group.cipher || group.basement;
+                          return (
+                            <div
+                              key={req.id}
+                              className="bg-slate-950/70 border border-sky-500/40 rounded-xl p-3 space-y-2"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex flex-wrap items-center gap-2 text-xs">
+                                  <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-sky-500/20 text-sky-200 border border-sky-500/40">
+                                    {req.status === 'in_progress' ? 'В работе' : 'Новый запрос'}
+                                  </span>
+                                  <span className="font-bold text-white">{req.requesterName}</span>
+                                  {req.createdAt && (
+                                    <span className="text-[11px] text-slate-400">
+                                      {formatDateShort(req.createdAt)}
+                                    </span>
+                                  )}
+                                  {req.telegram && (
+                                    <span className="text-[11px] text-sky-300 font-mono">
+                                      {req.telegram}
+                                    </span>
+                                  )}
+                                  {req.phone && (
+                                    <span className="text-[11px] text-emerald-300 font-mono">
+                                      {req.phone}
+                                    </span>
+                                  )}
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  {targetRec && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        data-testid={`license-apply-request-${req.id}`}
+                                        disabled={busyHash === targetRec.keyHash}
+                                        onClick={() => void handleApplyChangeRequest(req, targetRec)}
+                                        className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                                      >
+                                        <Wand2 className="w-3 h-3" />
+                                        <span>Применить изменения</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => openParamEditorWithRequest(targetRec, req)}
+                                        className="px-2.5 py-1 rounded-lg bg-indigo-600/30 hover:bg-indigo-600/50 text-indigo-100 border border-indigo-400/50 text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                                      >
+                                        <Sliders className="w-3 h-3" />
+                                        <span>Открыть в редакторе</span>
+                                      </button>
+                                    </>
+                                  )}
+                                  {req.status === 'new' && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void handleUpdateRequestStatus(
+                                          req.id,
+                                          'in_progress',
+                                          req.adminComment || ''
+                                        )
+                                      }
+                                      className="px-2 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 border border-amber-500/40 text-[11px] font-medium cursor-pointer"
+                                    >
+                                      В работу
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void handleUpdateRequestStatus(
+                                        req.id,
+                                        'rejected',
+                                        req.adminComment || 'Отклонено администратором'
+                                      )
+                                    }
+                                    className="px-2 py-1 rounded-lg bg-rose-950/60 hover:bg-rose-900/60 text-rose-200 border border-rose-500/40 text-[11px] font-medium cursor-pointer"
+                                  >
+                                    Отклонить
+                                  </button>
+                                </div>
+                              </div>
+
+                              {req.requestedChanges && req.requestedChanges.length > 0 && (
+                                <div className="space-y-1">
+                                  {req.requestedChanges.map((item, idx) => (
+                                    <div
+                                      key={`${item.fieldKey}_${idx}`}
+                                      className="flex flex-wrap items-center gap-1.5 text-xs bg-slate-900/90 border border-slate-800 rounded-lg px-2.5 py-1.5"
+                                    >
+                                      <span className="font-semibold text-sky-200">
+                                        {item.fieldLabel}:
+                                      </span>
+                                      {item.currentValue && (
+                                        <>
+                                          <span className="text-slate-400 line-through">
+                                            {item.currentValue}
+                                          </span>
+                                          <ArrowRight className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                                        </>
+                                      )}
+                                      <span className="text-emerald-300 font-bold">
+                                        {item.targetValue}
+                                      </span>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+
+                              {req.requestedCalculations.length > 0 && (
+                                <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                                  <span className="text-slate-400">Открыть расчёты:</span>
+                                  {req.requestedCalculations.map((ck) => (
+                                    <span
+                                      key={ck}
+                                      className="px-2 py-0.5 rounded bg-slate-800 text-slate-200 border border-slate-700 font-semibold"
+                                    >
+                                      {CALCULATION_DEFINITIONS[ck].shortLabel}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+
+                              {req.message && (
+                                <div className="text-xs text-slate-300 bg-slate-900/60 rounded-lg px-2.5 py-1.5 border border-slate-800/80 whitespace-pre-wrap">
+                                  {req.message}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {/* Карточки ключей */}
+                    {isSingleCard ? (
+                      <div className="grid grid-cols-1 gap-3">
+                        {renderScopeCard(
+                          group.cipher ? 'cipher' : 'basement',
+                          group.cipher || group.basement
+                        )}
+                      </div>
                     ) : (
-                      <div className="flex items-center gap-1 bg-rose-950/70 border border-rose-500/50 rounded-lg px-2 py-0.5 text-[11px]">
-                        <span className="text-rose-200">Удалить?</span>
+                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                        {renderScopeCard('cipher', group.cipher)}
+                        {renderScopeCard('basement', group.basement)}
+                      </div>
+                    )}
+
+                    {/* Компактная история изменений внутри карточки лицензии */}
+                    {groupHistory.length > 0 && (
+                      <div className="border-t border-slate-800/90 pt-2">
                         <button
                           type="button"
-                          onClick={() => void handleDeletePair(group)}
-                          className="text-rose-300 font-bold hover:text-white px-1 cursor-pointer"
+                          onClick={() =>
+                            setExpandedHistoryPairIds((prev) => ({
+                              ...prev,
+                              [group.pairId]: !prev[group.pairId],
+                            }))
+                          }
+                          className="w-full flex items-center justify-between text-[11px] text-slate-400 hover:text-slate-200 py-1 cursor-pointer"
                         >
-                          Да
+                          <span className="flex items-center gap-1.5 font-semibold">
+                            <History className="w-3.5 h-3.5 text-emerald-400" />
+                            <span>История изменений ({groupHistory.length})</span>
+                          </span>
+                          <span className="flex items-center gap-1">
+                            <span>{isHistoryExpanded ? 'Скрыть' : 'Показать'}</span>
+                            {isHistoryExpanded ? (
+                              <ChevronUp className="w-3.5 h-3.5" />
+                            ) : (
+                              <ChevronDown className="w-3.5 h-3.5" />
+                            )}
+                          </span>
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeletePairId(null)}
-                          className="text-slate-300 hover:text-white px-1 cursor-pointer"
-                        >
-                          Нет
-                        </button>
+
+                        {isHistoryExpanded && (
+                          <div className="mt-2 space-y-1.5">
+                            {groupHistory.slice(0, 6).map((entry) => (
+                              <div
+                                key={entry.id}
+                                className="bg-slate-950/75 border border-slate-800 rounded-xl px-3 py-2 text-[11px] space-y-1"
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-2 text-slate-400">
+                                  <span className="font-semibold text-emerald-300">
+                                    {HISTORY_ACTION_LABELS[entry.actionType]}
+                                  </span>
+                                  <span>
+                                    {formatDateShort(entry.createdAt)} · {entry.changedBy}
+                                  </span>
+                                </div>
+                                {entry.changes.map((d, idx) => (
+                                  <div
+                                    key={`${entry.id}_d_${idx}`}
+                                    className="flex flex-wrap items-center gap-1.5 text-slate-200"
+                                  >
+                                    <span className="font-medium text-slate-300">
+                                      {d.fieldLabel}:
+                                    </span>
+                                    <span className="text-slate-400">{d.oldValue}</span>
+                                    <ArrowRight className="w-3 h-3 text-emerald-400 shrink-0" />
+                                    <span className="text-emerald-300 font-semibold">
+                                      {d.newValue}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
-                </div>
-
-                {/* Карточки ключей (для ТГУ — 1 единый ключ, для ТФ/Экологии — 2) */}
-                {isSingleTguGroup ? (
-                  <div className="grid grid-cols-1 gap-3">
-                    {renderScopeCard('cipher', group.cipher)}
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-                    {renderScopeCard('cipher', group.cipher)}
-                    {renderScopeCard('basement', group.basement)}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
+                );
+              })}
+            </div>
+          )}
+        </>
       )}
+
 
       {/* =====================================================================
           МОДАЛЬНОЕ ОКНО ПОЛНОГО РЕДАКТИРОВАНИЯ ПАРАМЕТРОВ ПОЛЬЗОВАТЕЛЯ
          ===================================================================== */}
-      {editingRecord && editorPreviewCalc && (
+      {editingRecord && (editingIsTgu || editorPreviewCalc) && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-slate-950/85 backdrop-blur-xs"
           role="dialog"
@@ -2341,11 +4211,16 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
             {/* Шапка модалки */}
             <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between gap-3">
               <div>
-                <h3 className="text-sm sm:text-base font-bold text-white flex items-center gap-2">
+                <h3 className="text-sm sm:text-base font-bold text-white flex items-center gap-2 flex-wrap">
                   <Sliders className="w-4 h-4 text-indigo-400" />
                   <span>
-                    Редактирование параметров ({editingRecord.scope === 'cipher' ? 'Шифр' : 'Подвал'}) —{' '}
-                    {editingRecord.ownerName}
+                    Редактирование параметров (
+                    {editingIsTgu
+                      ? 'ТГУ'
+                      : editingRecord.scope === 'cipher'
+                      ? 'Шифр'
+                      : 'Подвал'}
+                    ) — {editingRecord.ownerName}
                   </span>
                 </h3>
                 <p className="text-xs text-slate-400 mt-0.5">
@@ -2355,18 +4230,282 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
                     : 'Локальный режим: войдите через Google для отправки другому пользователю.'}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setEditingRecord(null)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
+              <div className="flex items-center gap-2">
+                {editingRecord.scope === 'cipher' && (
+                  <div className="inline-flex items-center gap-1 bg-slate-950 border border-slate-800 p-1 rounded-xl text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => setEditingIsTgu(true)}
+                      className={`px-2.5 py-1 rounded-lg font-semibold cursor-pointer ${
+                        editingIsTgu
+                          ? 'bg-orange-600 text-white'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      ТГУ
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditingIsTgu(false)}
+                      className={`px-2.5 py-1 rounded-lg font-semibold cursor-pointer ${
+                        !editingIsTgu
+                          ? 'bg-sky-600 text-white'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      Теплофизика
+                    </button>
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingRecord(null);
+                    setEditingFromRequestId(null);
+                  }}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
             </div>
 
             {/* Тело модалки */}
             <div className="flex-1 overflow-y-auto p-5 space-y-5">
-              {editingRecord.scope === 'cipher' ? (
+              {editingIsTgu ? (
+                <div className="space-y-4 text-xs" data-testid="admin-tgu-editor">
+                  <div className="bg-orange-950/30 border border-orange-500/40 rounded-xl p-3 text-orange-100">
+                    <div className="font-bold text-orange-200">
+                      Текущий вариант ТГУ: {formatTguVariantPreview(editingTguInput)}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <label className="text-slate-400 font-medium block">
+                        Топливо / шифр (Табл. 1 и 2)
+                      </label>
+                      <select
+                        value={editingTguInput.fuelCode}
+                        data-testid="admin-tgu-fuel-select"
+                        onChange={(e) => {
+                          const code = e.target.value;
+                          const fuel = TGU_FUEL_VARIANTS.find((f) => f.code === code);
+                          setEditingTguInput((prev) => {
+                            let nextBoiler = prev.boilerId;
+                            const curBoiler = TGU_BOILERS_CATALOG.find(
+                              (b) => b.id === prev.boilerId
+                            );
+                            if (
+                              fuel &&
+                              curBoiler &&
+                              !curBoiler.allowedFuels.includes(fuel.category)
+                            ) {
+                              const compat = TGU_BOILERS_CATALOG.find((b) =>
+                                b.allowedFuels.includes(fuel.category)
+                              );
+                              if (compat) nextBoiler = compat.id;
+                            }
+                            return { ...prev, fuelCode: code, boilerId: nextBoiler };
+                          });
+                        }}
+                        className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-white"
+                      >
+                        {TGU_FUEL_VARIANTS.map((f) => (
+                          <option key={f.code} value={f.code}>
+                            {f.code} — {f.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="text-slate-400 font-medium block">Котлоагрегат</label>
+                      <select
+                        value={editingTguInput.boilerId}
+                        data-testid="admin-tgu-boiler-select"
+                        onChange={(e) =>
+                          setEditingTguInput((prev) => ({ ...prev, boilerId: e.target.value }))
+                        }
+                        className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-white"
+                      >
+                        {TGU_BOILERS_CATALOG.map((b) => (
+                          <option key={b.id} value={b.id}>
+                            {b.name} ({b.nominalCapacity} {b.capacityUnit})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <div className="space-y-1">
+                      <label className="text-slate-400 font-medium block">Нагрузка β</label>
+                      <NumericInput
+                        value={editingTguInput.loadRatio}
+                        min={0.2}
+                        max={2.0}
+                        step={0.05}
+                        onChange={(v) =>
+                          v !== undefined &&
+                          setEditingTguInput((prev) => ({ ...prev, loadRatio: v }))
+                        }
+                        className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-white font-mono"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-slate-400 font-medium block">ϑух, °C</label>
+                      <NumericInput
+                        value={editingTguInput.exitGasTempC}
+                        min={60}
+                        max={400}
+                        onChange={(v) =>
+                          v !== undefined &&
+                          setEditingTguInput((prev) => ({ ...prev, exitGasTempC: v }))
+                        }
+                        className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-white font-mono"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-slate-400 font-medium block">t х.в., °C</label>
+                      <NumericInput
+                        value={editingTguInput.coldAirTempC}
+                        min={0}
+                        max={80}
+                        onChange={(v) =>
+                          v !== undefined &&
+                          setEditingTguInput((prev) => ({ ...prev, coldAirTempC: v }))
+                        }
+                        className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-white font-mono"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-slate-400 font-medium block">t г.в., °C</label>
+                      <NumericInput
+                        value={editingTguInput.hotAirTempC}
+                        min={0}
+                        max={350}
+                        onChange={(v) =>
+                          v !== undefined &&
+                          setEditingTguInput((prev) => ({ ...prev, hotAirTempC: v }))
+                        }
+                        className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-white font-mono"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-slate-400 font-medium block">t п.в., °C</label>
+                      <NumericInput
+                        value={editingTguInput.feedWaterTempC}
+                        min={20}
+                        max={220}
+                        onChange={(v) =>
+                          v !== undefined &&
+                          setEditingTguInput((prev) => ({ ...prev, feedWaterTempC: v }))
+                        }
+                        className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-white font-mono"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-slate-400 font-medium block">Продувка p_пр, %</label>
+                      <NumericInput
+                        value={editingTguInput.blowdownPercent}
+                        min={0}
+                        max={15}
+                        step={0.5}
+                        onChange={(v) =>
+                          v !== undefined &&
+                          setEditingTguInput((prev) => ({ ...prev, blowdownPercent: v }))
+                        }
+                        className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-white font-mono"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-slate-400 font-medium block">Длина ВТИ, мм</label>
+                      <select
+                        value={editingTguInput.economizerPipeLengthMm}
+                        onChange={(e) =>
+                          setEditingTguInput((prev) => ({
+                            ...prev,
+                            economizerPipeLengthMm: Number(e.target.value) as
+                              | 1500
+                              | 2000
+                              | 2500
+                              | 3000,
+                          }))
+                        }
+                        className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-white font-mono"
+                      >
+                        <option value={1500}>1500 мм</option>
+                        <option value={2000}>2000 мм</option>
+                        <option value={2500}>2500 мм</option>
+                        <option value={3000}>3000 мм</option>
+                      </select>
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-slate-400 font-medium block">Труб в ряду n₁</label>
+                      <NumericInput
+                        value={editingTguInput.economizerPipesPerRow}
+                        integer
+                        min={2}
+                        max={40}
+                        onChange={(v) =>
+                          v !== undefined &&
+                          setEditingTguInput((prev) => ({
+                            ...prev,
+                            economizerPipesPerRow: v,
+                          }))
+                        }
+                        className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-white font-mono"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="space-y-1">
+                      <label className="text-slate-400 font-medium block">Название варианта</label>
+                      <input
+                        type="text"
+                        value={editingTguInput.variantTitle || ''}
+                        onChange={(e) =>
+                          setEditingTguInput((prev) => ({
+                            ...prev,
+                            variantTitle: e.target.value,
+                          }))
+                        }
+                        className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-white"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-slate-400 font-medium block">ФИО студента</label>
+                      <input
+                        type="text"
+                        value={editingTguInput.studentName || ''}
+                        onChange={(e) =>
+                          setEditingTguInput((prev) => ({
+                            ...prev,
+                            studentName: e.target.value,
+                          }))
+                        }
+                        className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-white"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-slate-400 font-medium block">Группа</label>
+                      <input
+                        type="text"
+                        value={editingTguInput.groupName || ''}
+                        onChange={(e) =>
+                          setEditingTguInput((prev) => ({
+                            ...prev,
+                            groupName: e.target.value,
+                          }))
+                        }
+                        className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-white font-mono"
+                      />
+                    </div>
+                  </div>
+                </div>
+              ) : editingRecord.scope === 'cipher' && editorPreviewCalc ? (
                 <>
                   {/* Строка шифра */}
                   <div className="space-y-1.5">
@@ -2662,7 +4801,7 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
                     </div>
                   </div>
                 </>
-              ) : (
+              ) : editorPreviewCalc ? (
                 /* ================= РЕДАКТОР ПАРАМЕТРОВ ПОДВАЛА ================= */
                 (() => {
                   const tb = editorPreviewCalc.basement.thermalBalance;
@@ -3162,7 +5301,7 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
                     </div>
                   );
                 })()
-              )}
+              ) : null}
 
               {/* Флаг фиксации */}
               <label className="flex items-center gap-2.5 text-xs text-slate-200 bg-slate-950/70 border border-slate-800 rounded-xl px-3.5 py-2.5 cursor-pointer">
@@ -3172,7 +5311,12 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
                   onChange={(e) => setEditingLocked(e.target.checked)}
                 />
                 <span>
-                  Оставить {editingRecord.scope === 'cipher' ? 'шифр' : 'геометрию подвала'}{' '}
+                  Оставить{' '}
+                  {editingIsTgu
+                    ? 'вариант ТГУ'
+                    : editingRecord.scope === 'cipher'
+                    ? 'шифр'
+                    : 'геометрию подвала'}{' '}
                   зафиксированным у пользователя (снимите галочку, чтобы разрешить ему выбрать новый вариант)
                 </span>
               </label>
@@ -3182,7 +5326,10 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
             <div className="px-5 py-3.5 border-t border-slate-800 flex items-center justify-end gap-2 bg-slate-950/60">
               <button
                 type="button"
-                onClick={() => setEditingRecord(null)}
+                onClick={() => {
+                  setEditingRecord(null);
+                  setEditingFromRequestId(null);
+                }}
                 className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-medium cursor-pointer"
               >
                 Отмена
@@ -3207,7 +5354,7 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
       )}
 
       {/* Вложенный полный редактор всех расчётных параметров (без ограничений для администратора) */}
-      {editingRecord && editingRecord.scope === 'cipher' && editorPreviewCalc && (
+      {editingRecord && !editingIsTgu && editingRecord.scope === 'cipher' && editorPreviewCalc && (
         <CalculationOverridesEditor
           isOpen={isFullOverridesOpen}
           onClose={() => setIsFullOverridesOpen(false)}
@@ -3220,6 +5367,14 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
           }}
         />
       )}
+
+      {/* Модальное окно редактирования гранулярных прав на 5 расчётов и контактов владельца */}
+      <AdminPermissionsModal
+        record={permissionsRecord}
+        isCloudAdmin={isCloudAdmin}
+        onClose={() => setPermissionsRecord(null)}
+        onSave={handleSavePermissionsAndContacts}
+      />
     </div>
   );
 };

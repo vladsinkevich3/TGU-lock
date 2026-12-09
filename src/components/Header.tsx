@@ -20,6 +20,7 @@ import {
   Printer,
   RotateCcw,
   FileText,
+  MessageSquarePlus,
 } from 'lucide-react';
 import { TguCourseworkCalculation } from '../logic/tguCalculations';
 
@@ -45,6 +46,7 @@ interface HeaderProps {
   isTguMasterMode: boolean;
   isBothTguKeysActive: boolean;
   onOpenLicenseModal: () => void;
+  onOpenChangeRequest?: () => void;
   onSecretAdminTrigger?: () => void;
 }
 
@@ -71,6 +73,7 @@ export const Header: React.FC<HeaderProps> = ({
   isTguMasterMode,
   isBothTguKeysActive,
   onOpenLicenseModal,
+  onOpenChangeRequest,
   onSecretAdminTrigger,
 }) => {
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
@@ -304,6 +307,17 @@ export const Header: React.FC<HeaderProps> = ({
                     <KeyRound className="w-3.5 h-3.5" />
                     <span>{isTguLicensed ? 'Управление ключом ТГУ' : 'Активировать ключ ТГУ'}</span>
                   </button>
+                  {onOpenChangeRequest && (
+                    <button
+                      type="button"
+                      onClick={() => runAndClose(onOpenChangeRequest)}
+                      data-testid="header-drawer-change-request"
+                      className="w-full flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-xs font-semibold bg-sky-600/20 hover:bg-sky-600/30 text-sky-300 border border-sky-500/40 transition cursor-pointer"
+                    >
+                      <MessageSquarePlus className="w-3.5 h-3.5" />
+                      <span>Заявка на изменение доступа</span>
+                    </button>
+                  )}
                 </div>
               </div>
 

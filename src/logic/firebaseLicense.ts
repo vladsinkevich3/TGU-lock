@@ -1,21 +1,27 @@
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
- * Облачный реестр лицензий на базе Firebase Firestore (синхронизация между устройствами и пользователями)
+ * Облачный реестр лицензий на базе Firebase Firestore:
+ * - Единые ключи с гранулярными правами на 5 расчётов (enabledCalculations)
+ * - До 3 независимых мастер-лицензий на каждое из 3 приложений (masterApps)
+ * - Изолированное хранение контактов (telegram, phone) только в admin_licenses
+ * - Курсорная пагинация по documentId() без ограничения в 200 записей
  */
 
 import {
   collection,
   doc,
+  documentId,
   getDoc,
-  getDocs,
-  onSnapshot,
-  updateDoc,
-  writeBatch,
-  serverTimestamp,
-  increment,
   limit,
+  onSnapshot,
+  orderBy,
   query,
+  serverTimestamp,
+  startAfter,
+  increment,
+  writeBatch,
+  updateDoc,
   Timestamp,
 } from 'firebase/firestore';
 import {
@@ -28,39 +34,62 @@ import {
 } from '../firebase';
 import type { DecodedCipher, CalculationOverrides } from './decodeCipher';
 import {
+  ALL_CALCULATION_KEYS,
+  APP_DEFINITIONS,
+  APP_LIST,
+  AppId,
+  BUILT_IN_KEYS,
+  CALCULATION_DEFINITIONS,
+  CURRENT_APP_SUBJECT,
+  CreateUnifiedLicenseParams,
+  EnabledCalculationsMap,
   LicenseScope,
   LicenseSubject,
-  CURRENT_APP_SUBJECT,
+  MAX_MASTER_KEYS_PER_APP,
   MAX_MASTER_KEYS_PER_SUBJECT,
-  SUBJECTS_INFO,
-  ActivationResult,
   ManagedLicenseRecord,
+  RemoteLicenseUpdatePayload,
   SCOPES_INFO,
-  BUILT_IN_KEYS,
+  SUBJECTS_INFO,
   VALID_HASHES,
-  isSingleKeySubject,
-  isValidLicenseSubject,
-  inferSubjectFromKeyCode,
-  inferSubjectFromPairId,
-  formatWrongSubjectMessage,
-  hashLicenseKey,
-  generateLicenseKey,
-  generatePairId,
+  ActivationResult,
   activateLicense as activateLicenseLocal,
-  getActiveLicenseSession,
-  saveActiveLicenseSession,
-  saveKeySnapshot,
-  getSavedKeySnapshot,
-  clearSavedKeySnapshot,
+  appIdToLegacySubject,
+  clearAllLicenses,
   clearCalculationLock,
   clearLicense,
-  lockCalculation,
-  stripUndefinedDeep,
+  clearSavedKeySnapshot,
   dispatchLicenseChangeEvent,
+  formatCalculationsSummary,
+  formatWrongSubjectMessage,
+  generateLicenseKey,
+  generatePairId,
+  generateUnifiedLicenseKey,
+  generateUnifiedPairId,
+  getActiveLicenseSession,
+  getSavedKeySnapshot,
+  hasAnyAccessForApp,
+  hashLicenseKey,
+  inferEnabledCalculationsFromLegacy,
+  inferSubjectFromKeyCode,
+  inferSubjectFromPairId,
+  isMasterForApp,
+  isSingleKeySubject,
+  isValidLicenseSubject,
+  lockCalculation,
+  mapScopeToCalculationKey,
+  normalizeEnabledCalculations,
+  normalizeMasterApps,
+  saveActiveLicenseSession,
+  saveKeySnapshot,
+  stripUndefinedDeep,
+  subjectToAppId,
+  validateLicenseContacts,
 } from './license';
 
 const LICENSES_COL = 'licenses';
 const ADMIN_LICENSES_COL = 'admin_licenses';
+const FIRESTORE_PAGE_SIZE = 200;
 
 interface CloudLicenseStateDoc {
   keyHash: string;
@@ -76,6 +105,8 @@ interface CloudLicenseStateDoc {
   cipherSnapshot?: DecodedCipher | null;
   basementOverrides?: Partial<CalculationOverrides> | null;
   isMaster?: boolean;
+  masterApps?: AppId[];
+  enabledCalculations?: Partial<EnabledCalculationsMap>;
   adminRevision: number;
   createdBy: string;
   createdAt?: Timestamp | null;
@@ -86,6 +117,8 @@ interface CloudAdminLicenseMetaDoc {
   keyHash: string;
   keyCode: string;
   ownerName: string;
+  telegram?: string;
+  phone?: string;
   scope: LicenseScope;
   subject?: LicenseSubject;
   pairId: string;
@@ -94,6 +127,8 @@ interface CloudAdminLicenseMetaDoc {
   isBuiltIn?: boolean;
   archived?: boolean;
   isMaster?: boolean;
+  masterApps?: AppId[];
+  enabledCalculations?: Partial<EnabledCalculationsMap>;
   createdBy: string;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
@@ -107,24 +142,51 @@ function tsToIso(val?: Timestamp | null): string | null {
   return null;
 }
 
-export interface RemoteLicenseUpdatePayload {
-  scope: LicenseScope;
-  keyHash: string;
-  active: boolean;
-  locked: boolean;
-  isMaster?: boolean;
-  adminRevision: number;
-  rawCipherPreview?: string;
-  cipherSnapshot?: DecodedCipher | null;
-  basementOverrides?: Partial<CalculationOverrides> | null;
+function areCalcMapsEqual(
+  a?: EnabledCalculationsMap | null,
+  b?: EnabledCalculationsMap | null
+): boolean {
+  if (!a || !b) return a === b;
+  return ALL_CALCULATION_KEYS.every((k) => Boolean(a[k]) === Boolean(b[k]));
+}
+
+function areAppArraysEqual(a?: readonly AppId[] | null, b?: readonly AppId[] | null): boolean {
+  const sa = [...(a || [])].sort().join(',');
+  const sb = [...(b || [])].sort().join(',');
+  return sa === sb;
+}
+
+function resolveRecordSubject(
+  enabledCalculations: EnabledCalculationsMap,
+  masterApps: AppId[],
+  explicitSubject?: string | null,
+  keyCode?: string | null,
+  pairId?: string | null
+): LicenseSubject {
+  if (explicitSubject && isValidLicenseSubject(explicitSubject)) {
+    return explicitSubject;
+  }
+  const byCode = inferSubjectFromKeyCode(keyCode);
+  if (byCode) return byCode;
+  const byPair = inferSubjectFromPairId(pairId);
+  if (byPair) return byPair;
+  if (enabledCalculations.tgu_1 || masterApps.includes('tgu')) return 'tgu';
+  if (
+    enabledCalculations.ecology_1 ||
+    enabledCalculations.ecology_2 ||
+    masterApps.includes('ecology')
+  ) {
+    return 'ecology';
+  }
+  return 'teplofiz';
 }
 
 /**
- * Активация ключа с приоритетной проверкой в Firebase Firestore.
- * - Отклоняет отключенные администратором ключи (active === false).
- * - При повторной активации восстанавливает ранее зафиксированный шифр / параметры подвала.
- * - Применяет параметры, отредактированные администратором.
- * - При отсутствии документа в облаке проверяет встроенные и локальные ключи.
+ * Активация ключа (единого UNI-... или старого) с проверкой в Firebase Firestore:
+ * - Проверяет active !== false
+ * - Проверяет enabledCalculations и masterApps для текущего приложения
+ * - Восстанавливает зафиксированный шифр/вариант/подвал
+ * - При недоступности облака проверяет встроенные и локальные ключи
  */
 export async function activateLicenseWithCloud(
   scope: LicenseScope,
@@ -136,31 +198,15 @@ export async function activateLicenseWithCloud(
     return { success: false, message: 'Пожалуйста, введите ключ активации.' };
   }
 
+  const expectedAppId = subjectToAppId(expectedSubject);
   const inferredPrefixSubject = inferSubjectFromKeyCode(trimmed);
-  if (inferredPrefixSubject && inferredPrefixSubject !== expectedSubject) {
-    return {
-      success: false,
-      wrongSubject: true,
-      subject: inferredPrefixSubject,
-      message: formatWrongSubjectMessage(inferredPrefixSubject, expectedSubject),
-    };
-  }
-
   const keyHash = await hashLicenseKey(trimmed);
 
-  // Мгновенное отклонение встроенных ключей Теплофизики в других приложениях (ТГУ, Экология)
+  // Мгновенное отклонение встроенных ключей Теплофизики в других приложениях (если не переопределены в облаке)
   const isBuiltInTeplofizKey =
     VALID_HASHES.cipher.has(keyHash) ||
     VALID_HASHES.basement.has(keyHash) ||
     BUILT_IN_KEYS.some((b) => b.hash === keyHash && (b.subject ?? 'teplofiz') === 'teplofiz');
-  if (isBuiltInTeplofizKey && expectedSubject !== 'teplofiz') {
-    return {
-      success: false,
-      wrongSubject: true,
-      subject: 'teplofiz',
-      message: formatWrongSubjectMessage('teplofiz', expectedSubject),
-    };
-  }
 
   if (db && /^[a-f0-9]{64}$/.test(keyHash)) {
     const docPath = `${LICENSES_COL}/${keyHash}`;
@@ -171,33 +217,15 @@ export async function activateLicenseWithCloud(
           window.setTimeout(() => reject(new Error('firestore-timeout')), 3500)
         ),
       ]);
+
       if (snap.exists()) {
         const data = snap.data() as CloudLicenseStateDoc;
         const builtInMatch = BUILT_IN_KEYS.find((b) => b.hash === keyHash);
-        const docSubject: LicenseSubject | null = isValidLicenseSubject(data.subject)
+        const legacySubject: LicenseSubject | null = isValidLicenseSubject(data.subject)
           ? data.subject
           : builtInMatch?.subject ??
             inferSubjectFromKeyCode(trimmed) ??
             inferSubjectFromPairId(data.pairId);
-
-        if (docSubject && docSubject !== expectedSubject) {
-          return {
-            success: false,
-            wrongSubject: true,
-            subject: docSubject,
-            message: formatWrongSubjectMessage(docSubject, expectedSubject),
-          };
-        }
-        if (expectedSubject !== 'teplofiz' && !docSubject) {
-          return {
-            success: false,
-            wrongSubject: true,
-            subject: 'teplofiz',
-            message: formatWrongSubjectMessage('teplofiz', expectedSubject),
-          };
-        }
-
-        const isKeyMaster = Boolean(data.isMaster);
 
         if (data.active === false) {
           return {
@@ -207,15 +235,95 @@ export async function activateLicenseWithCloud(
           };
         }
 
-        const singleKeyMode = isSingleKeySubject(expectedSubject);
-        const effectiveScope: LicenseScope = singleKeyMode ? 'cipher' : data.scope;
+        const hasExplicitGranularCalcs = Boolean(
+          data.enabledCalculations &&
+            typeof data.enabledCalculations === 'object' &&
+            ALL_CALCULATION_KEYS.some((k) => k in data.enabledCalculations!)
+        );
+        const hasExplicitMasterApps = Array.isArray(data.masterApps);
 
-        if (!singleKeyMode && data.scope !== scope && !isKeyMaster) {
+        // Обратная совместимость для старых документов без enabledCalculations / masterApps
+        if (!hasExplicitGranularCalcs && !hasExplicitMasterApps) {
+          if (legacySubject && legacySubject !== expectedSubject) {
+            return {
+              success: false,
+              wrongSubject: true,
+              subject: legacySubject,
+              appId: subjectToAppId(legacySubject),
+              message: formatWrongSubjectMessage(legacySubject, expectedSubject),
+            };
+          }
+          if (expectedSubject !== 'teplofiz' && !legacySubject) {
+            return {
+              success: false,
+              wrongSubject: true,
+              subject: 'teplofiz',
+              appId: 'thermophysics',
+              message: formatWrongSubjectMessage('teplofiz', expectedSubject),
+            };
+          }
+        }
+
+        const enabledCalculations = normalizeEnabledCalculations(data.enabledCalculations, {
+          subject: legacySubject,
+          scope: data.scope,
+          keyCode: trimmed,
+          pairId: data.pairId,
+        });
+        const masterApps = normalizeMasterApps(
+          data.masterApps,
+          data.isMaster,
+          legacySubject
+        );
+        const isKeyMaster = masterApps.includes(expectedAppId);
+        const hasAppAccess =
+          isKeyMaster ||
+          hasAnyAccessForApp(
+            enabledCalculations,
+            masterApps,
+            expectedAppId,
+            data.isMaster,
+            legacySubject
+          );
+
+        if (!hasAppAccess) {
+          const fallbackSubj = resolveRecordSubject(
+            enabledCalculations,
+            masterApps,
+            legacySubject,
+            trimmed,
+            data.pairId
+          );
+          const summary = formatCalculationsSummary(enabledCalculations);
           return {
             success: false,
-            message: `Этот ключ предназначен для области «${SCOPES_INFO[data.scope].title}», а не «${SCOPES_INFO[scope].title}».`,
+            wrongSubject: true,
+            missingCalculationAccess: true,
+            subject: fallbackSubj,
+            appId: subjectToAppId(fallbackSubj),
+            message: `В этом ключе нет прав доступа к приложению «${APP_DEFINITIONS[expectedAppId].label}» (открыто: ${summary}).`,
           };
         }
+
+        const singleKeyMode = isSingleKeySubject(expectedSubject);
+        const requestedCalcKey = mapScopeToCalculationKey(expectedAppId, scope);
+        if (!isKeyMaster && !singleKeyMode && !enabledCalculations[requestedCalcKey]) {
+          // Если в текущем приложении открыт другой расчёт — всё равно даём понятный отказ для запрошенной вкладки
+          return {
+            success: false,
+            missingCalculationAccess: true,
+            message: `В данном ключе отключён доступ к расчёту «${CALCULATION_DEFINITIONS[requestedCalcKey].label}».`,
+          };
+        }
+
+        const targetScopes: LicenseScope[] = singleKeyMode
+          ? ['cipher']
+          : APP_DEFINITIONS[expectedAppId].calculationKeys
+              .filter((k) => isKeyMaster || enabledCalculations[k])
+              .map((k) => CALCULATION_DEFINITIONS[k].legacyScope);
+        const effectiveScope: LicenseScope = targetScopes.includes(scope)
+          ? scope
+          : targetScopes[0] ?? 'cipher';
 
         // Отмечаем первую активацию в Firestore
         if (!data.activated) {
@@ -231,27 +339,33 @@ export async function activateLicenseWithCloud(
         }
 
         if (isKeyMaster) {
-          const targetScope: LicenseScope = singleKeyMode ? 'cipher' : data.scope;
           clearCalculationLock('cipher', expectedSubject);
           clearCalculationLock('basement', expectedSubject);
-          saveActiveLicenseSession(targetScope, keyHash, {
-            isCloud: true,
-            adminRevision: data.adminRevision ?? 0,
-            isMaster: true,
-            subject: expectedSubject,
-          });
+          for (const sc of singleKeyMode ? (['cipher'] as const) : (['cipher', 'basement'] as const)) {
+            saveActiveLicenseSession(sc, keyHash, {
+              isCloud: true,
+              adminRevision: data.adminRevision ?? 0,
+              isMaster: true,
+              masterApps,
+              enabledCalculations,
+              subject: expectedSubject,
+              appId: expectedAppId,
+            });
+          }
           return {
             success: true,
             keyHash,
-            activatedScope: targetScope,
+            activatedScope: effectiveScope,
             subject: expectedSubject,
+            appId: expectedAppId,
             isCloud: true,
             restored: false,
             locked: false,
             isMaster: true,
+            masterApps,
+            enabledCalculations,
             adminRevision: data.adminRevision ?? 0,
-            message:
-              'Мастер-лицензия активирована! Открыт полный доступ к выбранному предмету без ограничений и фиксации.',
+            message: `Мастер-лицензия активирована для «${APP_DEFINITIONS[expectedAppId].label}»! Открыт полный доступ без ограничений и фиксации.`,
           };
         }
 
@@ -259,24 +373,36 @@ export async function activateLicenseWithCloud(
         const cloudSnap =
           effectiveScope === 'cipher' ? data.cipherSnapshot ?? null : data.basementOverrides ?? null;
 
-        // Если в облаке уже зафиксирован расчёт — ВСЕГДА восстанавливаем его (запрещаем ввод нового шифра)
+        const saveSessionsForOpenedScopes = () => {
+          for (const sc of targetScopes.length > 0 ? targetScopes : [effectiveScope]) {
+            saveActiveLicenseSession(sc, keyHash, {
+              isCloud: true,
+              adminRevision: data.adminRevision ?? 0,
+              isMaster: false,
+              masterApps,
+              enabledCalculations,
+              subject: expectedSubject,
+              appId: expectedAppId,
+            });
+          }
+        };
+
+        // Если в облаке уже зафиксирован расчёт — восстанавливаем его
         if (data.locked && cloudSnap) {
-          saveActiveLicenseSession(effectiveScope, keyHash, {
-            isCloud: true,
-            adminRevision: data.adminRevision ?? 0,
-            isMaster: false,
-            subject: expectedSubject,
-          });
+          saveSessionsForOpenedScopes();
           lockCalculation(effectiveScope, cloudSnap, data.rawCipherPreview, expectedSubject);
           return {
             success: true,
             keyHash,
             activatedScope: effectiveScope,
             subject: expectedSubject,
+            appId: expectedAppId,
             isCloud: true,
             restored: true,
             locked: true,
             isMaster: false,
+            masterApps,
+            enabledCalculations,
             adminRevision: data.adminRevision ?? 0,
             cipherSnapshot: effectiveScope === 'cipher' ? (cloudSnap as DecodedCipher) : undefined,
             basementOverrides:
@@ -285,33 +411,40 @@ export async function activateLicenseWithCloud(
               ? 'Единый ключ ТГУ активирован! Восстановлен ранее зафиксированный вариант расчёта.'
               : effectiveScope === 'cipher'
               ? 'Ключ активирован! Восстановлен ранее зафиксированный шифр расчёта.'
-              : 'Ключ подвала активирован! Восстановлены ранее зафиксированные параметры подвала.',
+              : 'Ключ активирован! Восстановлены ранее зафиксированные параметры.',
           };
         }
 
-        // Если администратор явно снял фиксацию (adminRevision > 0 && !data.locked) — очищаем локальную блокировку
         if (data.adminRevision > 0 && !data.locked) {
           clearSavedKeySnapshot(keyHash);
           clearCalculationLock(effectiveScope, expectedSubject);
         } else if (!data.locked && localVault?.locked && localVault.snapshot) {
-          // Если ранее было зафиксировано оффлайн в этом браузере — восстанавливаем и синхронизируем в облако
-          saveActiveLicenseSession(effectiveScope, keyHash, {
-            isCloud: true,
-            adminRevision: data.adminRevision ?? 0,
-            isMaster: false,
-            subject: expectedSubject,
-          });
-          lockCalculation(effectiveScope, localVault.snapshot, localVault.rawCipherPreview, expectedSubject);
-          void syncLockToCloud(effectiveScope, localVault.snapshot, localVault.rawCipherPreview || '', true, expectedSubject);
+          saveSessionsForOpenedScopes();
+          lockCalculation(
+            effectiveScope,
+            localVault.snapshot,
+            localVault.rawCipherPreview,
+            expectedSubject
+          );
+          void syncLockToCloud(
+            effectiveScope,
+            localVault.snapshot,
+            localVault.rawCipherPreview || '',
+            true,
+            expectedSubject
+          );
           return {
             success: true,
             keyHash,
             activatedScope: effectiveScope,
             subject: expectedSubject,
+            appId: expectedAppId,
             isCloud: true,
             restored: true,
             locked: true,
             isMaster: false,
+            masterApps,
+            enabledCalculations,
             adminRevision: data.adminRevision ?? 0,
             cipherSnapshot:
               effectiveScope === 'cipher' ? (localVault.snapshot as DecodedCipher) : undefined,
@@ -321,37 +454,38 @@ export async function activateLicenseWithCloud(
                 : undefined,
             message: singleKeyMode
               ? 'Единый ключ ТГУ повторно активирован! Восстановлен ранее зафиксированный вариант расчёта.'
-              : effectiveScope === 'cipher'
-              ? 'Ключ повторно активирован! Восстановлен ранее зафиксированный шифр.'
-              : 'Ключ подвала повторно активирован! Восстановлены ранее зафиксированные параметры.',
+              : 'Ключ повторно активирован! Восстановлен ранее зафиксированный расчёт.',
           };
         } else {
           clearCalculationLock(effectiveScope, expectedSubject);
         }
 
-        saveActiveLicenseSession(effectiveScope, keyHash, {
-          isCloud: true,
-          adminRevision: data.adminRevision ?? 0,
-          isMaster: false,
-          subject: expectedSubject,
-        });
+        saveSessionsForOpenedScopes();
+
+        const summaryForApp = APP_DEFINITIONS[expectedAppId].calculationKeys
+          .filter((k) => enabledCalculations[k])
+          .map((k) => CALCULATION_DEFINITIONS[k].shortLabel)
+          .join(', ');
 
         return {
           success: true,
           keyHash,
           activatedScope: effectiveScope,
           subject: expectedSubject,
+          appId: expectedAppId,
           isCloud: true,
           restored: Boolean(cloudSnap),
           locked: false,
           isMaster: false,
+          masterApps,
+          enabledCalculations,
           adminRevision: data.adminRevision ?? 0,
           cipherSnapshot: effectiveScope === 'cipher' ? (cloudSnap as DecodedCipher | null) : undefined,
           basementOverrides:
             effectiveScope === 'basement' ? (cloudSnap as Partial<CalculationOverrides> | null) : undefined,
           message: singleKeyMode
             ? 'Единый ключ ТГУ активирован! Открыты все 47 вариантов, расчёты, чертежи, печать и отчёт Word (.docx).'
-            : `Ключ успешно активирован! Доступ к разделу «${SCOPES_INFO[effectiveScope].title}» открыт.`,
+            : `Ключ успешно активирован! Доступные расчёты: ${summaryForApp}.`,
         };
       }
     } catch (err) {
@@ -371,16 +505,27 @@ export async function activateLicenseWithCloud(
     }
   }
 
-  // Запасной путь: встроенные 10 тестовых ключей и локальный реестр
+  // Если облачной записи нет и ключ старого формата от другого предмета — отклоняем локально
+  if (isBuiltInTeplofizKey && expectedSubject !== 'teplofiz') {
+    return {
+      success: false,
+      wrongSubject: true,
+      subject: 'teplofiz',
+      appId: 'thermophysics',
+      message: formatWrongSubjectMessage('teplofiz', expectedSubject),
+    };
+  }
+  if (inferredPrefixSubject && inferredPrefixSubject !== expectedSubject) {
+    const localAttempt = await activateLicenseLocal(scope, trimmed, expectedSubject);
+    return localAttempt;
+  }
+
   return activateLicenseLocal(scope, trimmed, expectedSubject);
 }
 
-// Дебаунс-таймеры для тюнинга разрешённых параметров (экономия квоты записи Firestore)
+// Дебаунс-таймеры для тюнинга разрешённых параметров
 const syncTimers: Partial<Record<LicenseScope, number>> = {};
 
-/**
- * Синхронизация зафиксированного расчёта или разрешённых правок (δут, пароизоляция, длины контуров) в Firestore
- */
 export async function syncLockToCloud<T>(
   scope: LicenseScope,
   snapshot: T,
@@ -389,6 +534,7 @@ export async function syncLockToCloud<T>(
   subject: LicenseSubject = CURRENT_APP_SUBJECT
 ): Promise<void> {
   if (!db) return;
+  const expectedAppId = subjectToAppId(subject);
   const session = getActiveLicenseSession(scope, subject);
   if (!session || session.isMaster || !/^[a-f0-9]{64}$/.test(session.keyHash)) return;
 
@@ -403,7 +549,12 @@ export async function syncLockToCloud<T>(
       const existingSnap = await getDoc(ref);
       if (!existingSnap.exists()) return;
       const existingData = existingSnap.data() as CloudLicenseStateDoc;
-      if (!existingData.active || existingData.isMaster) return;
+      const masterApps = normalizeMasterApps(
+        existingData.masterApps,
+        existingData.isMaster,
+        existingData.subject
+      );
+      if (!existingData.active || masterApps.includes(expectedAppId)) return;
 
       if (!existingData.locked) {
         const basePayload: Record<string, unknown> = {
@@ -421,7 +572,6 @@ export async function syncLockToCloud<T>(
         }
         await updateDoc(ref, basePayload);
       } else {
-        // Уже зафиксирован — отправляем только разрешённое обновление снимка (правила Firestore проверят неизменность ядра)
         await updateDoc(ref, {
           ...(scope === 'cipher'
             ? { cipherSnapshot: cleanSnapshot }
@@ -443,7 +593,6 @@ export async function syncLockToCloud<T>(
     return;
   }
 
-  // Для последующих подборов δут / пароизоляции / длин труб — дебаунс 1.5 сек
   if (syncTimers[scope]) {
     window.clearTimeout(syncTimers[scope]);
   }
@@ -455,8 +604,8 @@ export async function syncLockToCloud<T>(
 
 /**
  * Real-time подписка на активную лицензию пользователя:
- * - мгновенное отключение при active: false от администратора
- * - мгновенное применение новых параметров при правке администратором (adminRevision)
+ * - мгновенно отключает при active: false или при отключении прав расчёта администратором
+ * - мгновенно подхватывает смену enabledCalculations, masterApps и параметров через adminRevision
  */
 export function subscribeToActiveLicenseCloud(
   scope: LicenseScope,
@@ -471,12 +620,13 @@ export function subscribeToActiveLicenseCloud(
     return () => {};
   }
 
-  let lastAdminRevision: number | null =
-    getActiveLicenseSession(scope, expectedSubject)?.adminRevision ?? null;
+  const expectedAppId = subjectToAppId(expectedSubject);
+  const initSession = getActiveLicenseSession(scope, expectedSubject);
+  let lastAdminRevision: number | null = initSession?.adminRevision ?? null;
   let lastLockedState: boolean | null = null;
-  let lastMasterState: boolean | null = Boolean(
-    getActiveLicenseSession(scope, expectedSubject)?.isMaster
-  );
+  let lastMasterState: boolean | null = Boolean(initSession?.isMaster);
+  let lastCalcs: EnabledCalculationsMap | null = initSession?.enabledCalculations ?? null;
+  let lastMasterApps: AppId[] | null = initSession?.masterApps ?? null;
   let isFirstSnapshot = true;
 
   const ref = doc(db, LICENSES_COL, keyHash);
@@ -484,54 +634,103 @@ export function subscribeToActiveLicenseCloud(
     ref,
     (snap) => {
       if (!snap.exists()) {
-        // Встроенный ключ может быть ещё не импортирован в Firestore — не сбрасываем его
         return;
       }
       const data = snap.data() as CloudLicenseStateDoc;
-      const docSubject = isValidLicenseSubject(data.subject)
+      const legacySubj = isValidLicenseSubject(data.subject)
         ? data.subject
         : inferSubjectFromPairId(data.pairId);
+      const hasExplicitCalcs = Boolean(
+        data.enabledCalculations &&
+          ALL_CALCULATION_KEYS.some((k) => k in data.enabledCalculations!)
+      );
+      const hasExplicitMasters = Array.isArray(data.masterApps);
 
-      if (data.active === false || (docSubject && docSubject !== expectedSubject)) {
-        clearLicense(scope, expectedSubject);
+      if (!hasExplicitCalcs && !hasExplicitMasters && legacySubj && legacySubj !== expectedSubject) {
+        clearAllLicenses(expectedSubject);
+        callbacks.onRevoked();
+        return;
+      }
+
+      const enabledCalculations = normalizeEnabledCalculations(data.enabledCalculations, {
+        subject: legacySubj,
+        scope: data.scope,
+        pairId: data.pairId,
+      });
+      const masterApps = normalizeMasterApps(data.masterApps, data.isMaster, legacySubj);
+      const incomingMasterForApp = masterApps.includes(expectedAppId);
+      const hasAppAccess =
+        incomingMasterForApp ||
+        hasAnyAccessForApp(
+          enabledCalculations,
+          masterApps,
+          expectedAppId,
+          data.isMaster,
+          legacySubj
+        );
+
+      if (data.active === false || !hasAppAccess) {
+        clearAllLicenses(expectedSubject);
         callbacks.onRevoked();
         return;
       }
 
       const incomingRev = typeof data.adminRevision === 'number' ? data.adminRevision : 0;
-      const incomingMaster = Boolean(data.isMaster);
       const revChanged = lastAdminRevision !== null && incomingRev > lastAdminRevision;
       const lockChanged = lastLockedState !== null && data.locked !== lastLockedState;
-      const masterChanged = lastMasterState !== null && incomingMaster !== lastMasterState;
+      const masterChanged = lastMasterState !== null && incomingMasterForApp !== lastMasterState;
+      const calcsChanged =
+        !areCalcMapsEqual(lastCalcs, enabledCalculations) ||
+        !areAppArraysEqual(lastMasterApps, masterApps);
 
-      // При первом снимке после загрузки страницы — тоже применяем облачный снимок, если adminRevision/isMaster изменились
       const shouldApply =
         revChanged ||
         lockChanged ||
         masterChanged ||
+        calcsChanged ||
         (isFirstSnapshot &&
-          !incomingMaster &&
+          !incomingMasterForApp &&
           ((lastAdminRevision !== null && incomingRev > lastAdminRevision) ||
             (data.locked && (data.cipherSnapshot || data.basementOverrides))));
 
       isFirstSnapshot = false;
       lastAdminRevision = incomingRev;
       lastLockedState = data.locked;
-      lastMasterState = incomingMaster;
+      lastMasterState = incomingMasterForApp;
+      lastCalcs = enabledCalculations;
+      lastMasterApps = masterApps;
 
       if (shouldApply) {
-        const currentSession = getActiveLicenseSession(scope, expectedSubject);
-        if (currentSession && currentSession.keyHash === keyHash) {
-          saveActiveLicenseSession(scope, keyHash, {
-            isCloud: true,
-            adminRevision: incomingRev,
-            isMaster: incomingMaster,
-            subject: expectedSubject,
-          });
+        const singleKeyMode = isSingleKeySubject(expectedSubject);
+        const appCalcKeys = APP_DEFINITIONS[expectedAppId].calculationKeys;
+        const allowedScopes = new Set<LicenseScope>(
+          singleKeyMode
+            ? ['cipher']
+            : appCalcKeys
+                .filter((k) => incomingMasterForApp || enabledCalculations[k])
+                .map((k) => CALCULATION_DEFINITIONS[k].legacyScope)
+        );
+
+        for (const sc of singleKeyMode ? (['cipher'] as const) : (['cipher', 'basement'] as const)) {
+          const ses = getActiveLicenseSession(sc, expectedSubject);
+          if (allowedScopes.has(sc) && (ses?.keyHash === keyHash || sc === scope)) {
+            saveActiveLicenseSession(sc, keyHash, {
+              isCloud: true,
+              adminRevision: incomingRev,
+              isMaster: incomingMasterForApp,
+              masterApps,
+              enabledCalculations,
+              subject: expectedSubject,
+              appId: expectedAppId,
+            });
+          } else if (!allowedScopes.has(sc) && ses?.keyHash === keyHash) {
+            clearLicense(sc, expectedSubject);
+          }
         }
+
         const snapPayload =
           scope === 'cipher' ? data.cipherSnapshot ?? null : data.basementOverrides ?? null;
-        if (incomingMaster) {
+        if (incomingMasterForApp) {
           clearCalculationLock('cipher', expectedSubject);
           clearCalculationLock('basement', expectedSubject);
         } else if (data.locked && snapPayload) {
@@ -550,14 +749,16 @@ export function subscribeToActiveLicenseCloud(
             scope,
             keyHash,
             active: data.active,
-            locked: incomingMaster ? false : data.locked,
-            isMaster: incomingMaster,
+            locked: incomingMasterForApp ? false : data.locked,
+            isMaster: incomingMasterForApp,
+            masterApps,
+            enabledCalculations,
             adminRevision: incomingRev,
             rawCipherPreview: data.rawCipherPreview,
             cipherSnapshot: data.cipherSnapshot ?? null,
             basementOverrides: data.basementOverrides ?? null,
           },
-          revChanged || lockChanged || masterChanged
+          revChanged || lockChanged || masterChanged || calcsChanged
         );
       }
     },
@@ -570,7 +771,7 @@ export function subscribeToActiveLicenseCloud(
 }
 
 // ============================================================================
-// АДМИНИСТРАТОРСКИЕ ОПЕРАЦИИ (требуется Google-вход vladsinkevich3@gmail.com)
+// АДМИНИСТРАТОРСКИЕ ОПЕРАЦИИ (Google-вход vladsinkevich3@gmail.com / vladautodesk2024@gmail.com)
 // ============================================================================
 
 function requireCloudAdminUid(): string {
@@ -598,22 +799,48 @@ function mergeAdminAndStateDocs(
     const scope: LicenseScope = meta?.scope ?? state?.scope ?? builtIn?.scope ?? 'cipher';
     const keyCode = meta?.keyCode ?? builtIn?.code ?? `${keyHash.slice(0, 12).toUpperCase()}...`;
     const pairId = meta?.pairId ?? state?.pairId ?? builtIn?.pairId ?? keyHash.slice(0, 12);
-    const subject: LicenseSubject = isValidLicenseSubject(meta?.subject)
+
+    const legacySubject: LicenseSubject | null = isValidLicenseSubject(meta?.subject)
       ? meta.subject
       : isValidLicenseSubject(state?.subject)
       ? state.subject
-      : builtIn?.subject ??
-        inferSubjectFromKeyCode(keyCode) ??
-        inferSubjectFromPairId(pairId) ??
-        'teplofiz';
+      : builtIn?.subject ?? inferSubjectFromKeyCode(keyCode) ?? inferSubjectFromPairId(pairId);
+
+    const rawCalcs = state?.enabledCalculations ?? meta?.enabledCalculations;
+    const enabledCalculations = normalizeEnabledCalculations(rawCalcs, {
+      subject: legacySubject,
+      scope,
+      keyCode,
+      pairId,
+    });
+
+    const rawMasterApps =
+      state?.masterApps && state.masterApps.length >= 0 && Array.isArray(state.masterApps)
+        ? state.masterApps
+        : meta?.masterApps;
+    const masterApps = normalizeMasterApps(
+      rawMasterApps,
+      Boolean(state?.isMaster ?? meta?.isMaster),
+      legacySubject
+    );
+
+    const subject = resolveRecordSubject(
+      enabledCalculations,
+      masterApps,
+      legacySubject,
+      keyCode,
+      pairId
+    );
 
     list.push({
       keyHash,
       keyCode,
       ownerName: meta?.ownerName ?? builtIn?.ownerName ?? 'Неизвестный пользователь',
+      telegram: meta?.telegram ?? '',
+      phone: meta?.phone ?? '',
       scope,
       subject,
-      pairId: meta?.pairId ?? state?.pairId ?? builtIn?.pairId ?? keyHash.slice(0, 12),
+      pairId,
       active: state ? state.active : meta?.active ?? true,
       activated: state?.activated ?? false,
       activatedAt: tsToIso(state?.activatedAt),
@@ -625,7 +852,9 @@ function mergeAdminAndStateDocs(
       notes: meta?.notes ?? '',
       isBuiltIn: meta?.isBuiltIn ?? Boolean(builtIn),
       archived: Boolean(meta?.archived),
-      isMaster: Boolean(state?.isMaster ?? meta?.isMaster),
+      isMaster: masterApps.length > 0,
+      masterApps,
+      enabledCalculations,
       adminRevision: state?.adminRevision ?? 0,
       createdAt: tsToIso(meta?.createdAt ?? state?.createdAt),
       updatedAt: tsToIso(state?.updatedAt ?? meta?.updatedAt),
@@ -640,6 +869,107 @@ function mergeAdminAndStateDocs(
   });
 }
 
+/**
+ * Курсорная real-time подписка на коллекцию (orderBy(documentId()) + limit(200) + startAfter),
+ * гарантирующая полную загрузку и live-обновления даже при > 200 / > 1000 лицензиях.
+ */
+function subscribePaginatedCollection<T>(
+  colName: string,
+  onAllDocs: (docsMap: Map<string, T>) => void,
+  onError: (err: Error) => void
+): () => void {
+  if (!db) return () => {};
+  const database = db;
+  let disposed = false;
+
+  interface PageBucket {
+    cursorKey?: string;
+    docs: Map<string, T>;
+    unsub?: () => void;
+  }
+
+  const pages: PageBucket[] = [];
+  let loadedPage0 = false;
+
+  const emitMerged = () => {
+    if (disposed || !loadedPage0) return;
+    const merged = new Map<string, T>();
+    for (const p of pages) {
+      for (const [k, v] of p.docs.entries()) {
+        merged.set(k, v);
+      }
+    }
+    onAllDocs(merged);
+  };
+
+  const tearDownFrom = (startIndex: number) => {
+    while (pages.length > startIndex) {
+      const popped = pages.pop();
+      popped?.unsub?.();
+    }
+  };
+
+  const attachPage = (pageIndex: number, afterId?: string) => {
+    if (disposed) return;
+    if (pages[pageIndex]) {
+      if (pages[pageIndex].cursorKey === afterId) return;
+      tearDownFrom(pageIndex);
+    }
+
+    const bucket: PageBucket = {
+      cursorKey: afterId,
+      docs: new Map<string, T>(),
+    };
+    pages[pageIndex] = bucket;
+
+    const q = afterId
+      ? query(
+          collection(database, colName),
+          orderBy(documentId()),
+          startAfter(afterId),
+          limit(FIRESTORE_PAGE_SIZE)
+        )
+      : query(
+          collection(database, colName),
+          orderBy(documentId()),
+          limit(FIRESTORE_PAGE_SIZE)
+        );
+
+    bucket.unsub = onSnapshot(
+      q,
+      (snap) => {
+        if (disposed) return;
+        bucket.docs.clear();
+        snap.docs.forEach((d) => bucket.docs.set(d.id, d.data() as T));
+        if (pageIndex === 0) loadedPage0 = true;
+
+        if (snap.docs.length === FIRESTORE_PAGE_SIZE && pageIndex < 25) {
+          const lastId = snap.docs[snap.docs.length - 1].id;
+          attachPage(pageIndex + 1, lastId);
+        } else {
+          tearDownFrom(pageIndex + 1);
+        }
+
+        emitMerged();
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, colName);
+        } catch (wrapped) {
+          onError(wrapped as Error);
+        }
+      }
+    );
+  };
+
+  attachPage(0, undefined);
+
+  return () => {
+    disposed = true;
+    tearDownFrom(0);
+  };
+}
+
 export function subscribeAdminCloudLicenses(
   onData: (records: ManagedLicenseRecord[]) => void,
   onError: (err: Error) => void
@@ -648,8 +978,8 @@ export function subscribeAdminCloudLicenses(
     return () => {};
   }
 
-  const metaMap = new Map<string, CloudAdminLicenseMetaDoc>();
-  const stateMap = new Map<string, CloudLicenseStateDoc>();
+  let metaMap = new Map<string, CloudAdminLicenseMetaDoc>();
+  let stateMap = new Map<string, CloudLicenseStateDoc>();
   let metaLoaded = false;
   let stateLoaded = false;
 
@@ -659,38 +989,24 @@ export function subscribeAdminCloudLicenses(
     }
   };
 
-  const unsubMeta = onSnapshot(
-    query(collection(db, ADMIN_LICENSES_COL), limit(200)),
-    (snap) => {
-      metaMap.clear();
-      snap.forEach((d) => metaMap.set(d.id, d.data() as CloudAdminLicenseMetaDoc));
+  const unsubMeta = subscribePaginatedCollection<CloudAdminLicenseMetaDoc>(
+    ADMIN_LICENSES_COL,
+    (nextMap) => {
+      metaMap = nextMap;
       metaLoaded = true;
       emit();
     },
-    (error) => {
-      try {
-        handleFirestoreError(error, OperationType.LIST, ADMIN_LICENSES_COL);
-      } catch (wrapped) {
-        onError(wrapped as Error);
-      }
-    }
+    onError
   );
 
-  const unsubState = onSnapshot(
-    query(collection(db, LICENSES_COL), limit(200)),
-    (snap) => {
-      stateMap.clear();
-      snap.forEach((d) => stateMap.set(d.id, d.data() as CloudLicenseStateDoc));
+  const unsubState = subscribePaginatedCollection<CloudLicenseStateDoc>(
+    LICENSES_COL,
+    (nextMap) => {
+      stateMap = nextMap;
       stateLoaded = true;
       emit();
     },
-    (error) => {
-      try {
-        handleFirestoreError(error, OperationType.LIST, LICENSES_COL);
-      } catch (wrapped) {
-        onError(wrapped as Error);
-      }
-    }
+    onError
   );
 
   return () => {
@@ -699,6 +1015,110 @@ export function subscribeAdminCloudLicenses(
   };
 }
 
+/**
+ * Создание ОДНОГО единого облачного ключа (UNI-...) с гранулярными правами на 5 расчётов и контактами.
+ */
+export async function createUnifiedLicenseCloud(
+  params: CreateUnifiedLicenseParams
+): Promise<{
+  keyCode: string;
+  keyHash: string;
+  pairId: string;
+  subject: LicenseSubject;
+  enabledCalculations: EnabledCalculationsMap;
+  masterApps: AppId[];
+}> {
+  const uid = requireCloudAdminUid();
+  if (!db) throw new Error('Firestore не инициализирован.');
+
+  const cleanName = params.ownerName.trim().slice(0, 120);
+  if (!cleanName) throw new Error('Укажите имя пользователя.');
+  const cleanNotes = (params.notes || '').trim().slice(0, 300);
+
+  const contactsCheck = validateLicenseContacts({
+    telegram: params.telegram,
+    phone: params.phone,
+  });
+  if (!contactsCheck.ok) {
+    throw new Error(contactsCheck.error || 'Проверьте формат контактов.');
+  }
+
+  const enabledCalculations = normalizeEnabledCalculations(params.enabledCalculations);
+  const masterApps = normalizeMasterApps(params.masterApps);
+  const pairId = generateUnifiedPairId();
+
+  // Точечная проверка уникальности keyHash через getDoc (O(1) чтение)
+  let keyCode = generateUnifiedLicenseKey();
+  let keyHash = await hashLicenseKey(keyCode);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const existing = await getDoc(doc(db, LICENSES_COL, keyHash));
+    if (!existing.exists()) break;
+    keyCode = generateUnifiedLicenseKey();
+    keyHash = await hashLicenseKey(keyCode);
+  }
+
+  const subject = resolveRecordSubject(enabledCalculations, masterApps, null, keyCode, pairId);
+  const now = serverTimestamp();
+
+  const metaPayload: Record<string, unknown> = {
+    keyHash,
+    keyCode,
+    ownerName: cleanName,
+    scope: 'cipher',
+    subject,
+    pairId,
+    active: true,
+    isBuiltIn: false,
+    isMaster: masterApps.length > 0,
+    masterApps,
+    enabledCalculations,
+    createdBy: uid,
+    createdAt: now,
+    updatedAt: now,
+  };
+  if (contactsCheck.telegram) metaPayload.telegram = contactsCheck.telegram;
+  if (contactsCheck.phone) metaPayload.phone = contactsCheck.phone;
+  if (cleanNotes) metaPayload.notes = cleanNotes;
+
+  const statePayload: Record<string, unknown> = {
+    keyHash,
+    scope: 'cipher',
+    subject,
+    pairId,
+    active: true,
+    activated: false,
+    locked: false,
+    rawCipherPreview: '',
+    isMaster: masterApps.length > 0,
+    masterApps,
+    enabledCalculations,
+    adminRevision: 0,
+    createdBy: uid,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  const batch = writeBatch(db);
+  batch.set(doc(db, ADMIN_LICENSES_COL, keyHash), metaPayload);
+  batch.set(doc(db, LICENSES_COL, keyHash), statePayload);
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `${ADMIN_LICENSES_COL}/${keyHash}`);
+  }
+
+  return {
+    keyCode,
+    keyHash,
+    pairId,
+    subject,
+    enabledCalculations,
+    masterApps,
+  };
+}
+
+/** Обратная совместимость: создание старых предметных ключей или пары */
 export async function createLicensePairCloud(
   ownerName: string,
   notes = '',
@@ -733,6 +1153,12 @@ export async function createLicensePairCloud(
   const now = serverTimestamp();
 
   for (const item of items) {
+    const enabledCalculations = inferEnabledCalculationsFromLegacy({
+      subject: validSubject,
+      scope: item.scope,
+      keyCode: item.code,
+      pairId,
+    });
     const metaPayload: Record<string, unknown> = {
       keyHash: item.hash,
       keyCode: item.code,
@@ -742,6 +1168,9 @@ export async function createLicensePairCloud(
       pairId,
       active: true,
       isBuiltIn: false,
+      isMaster: false,
+      masterApps: [],
+      enabledCalculations,
       createdBy: uid,
       createdAt: now,
       updatedAt: now,
@@ -757,6 +1186,9 @@ export async function createLicensePairCloud(
       activated: false,
       locked: false,
       rawCipherPreview: '',
+      isMaster: false,
+      masterApps: [],
+      enabledCalculations,
       adminRevision: 0,
       createdBy: uid,
       createdAt: now,
@@ -777,23 +1209,34 @@ export async function createLicensePairCloud(
 }
 
 /**
- * Явный разовый импорт 10 встроенных ключей в Firestore (по кнопке админа)
+ * Разовый импорт 10 встроенных ключей в Firestore с точечным getDoc для каждого ключа (O(10), работает даже при > 1000 записей).
  */
 export async function seedBuiltInLicensesCloud(): Promise<number> {
   const uid = requireCloudAdminUid();
   if (!db) throw new Error('Firestore не инициализирован.');
+  const database = db;
 
-  const existingSnap = await getDocs(query(collection(db, LICENSES_COL), limit(200)));
-  const existingIds = new Set(existingSnap.docs.map((d) => d.id));
+  const existingChecks = await Promise.all(
+    BUILT_IN_KEYS.map(async (b) => ({
+      def: b,
+      exists: (await getDoc(doc(database, LICENSES_COL, b.hash))).exists(),
+    }))
+  );
 
-  const batch = writeBatch(db);
+  const batch = writeBatch(database);
   const now = serverTimestamp();
   let added = 0;
 
-  for (const b of BUILT_IN_KEYS) {
-    if (existingIds.has(b.hash)) continue;
+  for (const { def: b, exists } of existingChecks) {
+    if (exists) continue;
     added++;
-    batch.set(doc(db, ADMIN_LICENSES_COL, b.hash), {
+    const enabledCalculations = inferEnabledCalculationsFromLegacy({
+      subject: b.subject,
+      scope: b.scope,
+      keyCode: b.code,
+      pairId: b.pairId,
+    });
+    batch.set(doc(database, ADMIN_LICENSES_COL, b.hash), {
       keyHash: b.hash,
       keyCode: b.code,
       ownerName: b.ownerName,
@@ -802,11 +1245,14 @@ export async function seedBuiltInLicensesCloud(): Promise<number> {
       pairId: b.pairId,
       active: true,
       isBuiltIn: true,
+      isMaster: false,
+      masterApps: [],
+      enabledCalculations,
       createdBy: uid,
       createdAt: now,
       updatedAt: now,
     });
-    batch.set(doc(db, LICENSES_COL, b.hash), {
+    batch.set(doc(database, LICENSES_COL, b.hash), {
       keyHash: b.hash,
       scope: b.scope,
       subject: b.subject,
@@ -815,6 +1261,9 @@ export async function seedBuiltInLicensesCloud(): Promise<number> {
       activated: false,
       locked: false,
       rawCipherPreview: '',
+      isMaster: false,
+      masterApps: [],
+      enabledCalculations,
       adminRevision: 0,
       createdBy: uid,
       createdAt: now,
@@ -848,6 +1297,7 @@ export async function setLicensesActiveCloud(
     });
     batch.update(doc(db, LICENSES_COL, keyHash), {
       active,
+      adminRevision: increment(1),
       updatedAt: now,
     });
   }
@@ -860,9 +1310,6 @@ export async function setLicensesActiveCloud(
   dispatchLicenseChangeEvent();
 }
 
-/**
- * Перемещение лицензий в архив или возврат из архива (НЕ отключает ключи, меняет только admin_licenses).
- */
 export async function setLicensesArchivedCloud(
   keyHashes: string[],
   archived: boolean
@@ -887,88 +1334,225 @@ export async function setLicensesArchivedCloud(
 }
 
 /**
- * Назначение до 3 мастер-ключей для выбранного предмета в Firestore (без затрагивания других предметов).
+ * Обновление гранулярных прав (5 расчётов) и/или данных владельца (имя, заметки, Telegram, телефон)
+ * в обоих коллекциях с инкрементом adminRevision для мгновенного применения у клиента.
  */
-export async function setMasterKeysForSubjectCloud(
+export async function updateLicensePermissionsAndContactsCloud(
+  keyHash: string,
+  params: {
+    ownerName: string;
+    telegram?: string;
+    phone?: string;
+    notes?: string;
+    enabledCalculations: EnabledCalculationsMap;
+  }
+): Promise<void> {
+  requireCloudAdminUid();
+  if (!db) return;
+
+  const cleanName = params.ownerName.trim().slice(0, 120);
+  if (!cleanName) throw new Error('Имя владельца не может быть пустым.');
+  const contactsCheck = validateLicenseContacts({
+    telegram: params.telegram,
+    phone: params.phone,
+  });
+  if (!contactsCheck.ok) {
+    throw new Error(contactsCheck.error || 'Некорректный формат контактов.');
+  }
+  const cleanNotes = (params.notes ?? '').trim().slice(0, 300);
+  const enabledCalculations = normalizeEnabledCalculations(params.enabledCalculations);
+  const now = serverTimestamp();
+
+  const batch = writeBatch(db);
+  batch.update(doc(db, ADMIN_LICENSES_COL, keyHash), {
+    ownerName: cleanName,
+    telegram: contactsCheck.telegram,
+    phone: contactsCheck.phone,
+    notes: cleanNotes,
+    enabledCalculations,
+    updatedAt: now,
+  });
+  batch.update(doc(db, LICENSES_COL, keyHash), {
+    enabledCalculations,
+    adminRevision: increment(1),
+    updatedAt: now,
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `${LICENSES_COL}/${keyHash}`);
+  }
+  dispatchLicenseChangeEvent();
+}
+
+/**
+ * Быстрое обновление только прав на 5 расчётов (enabledCalculations) для ключа.
+ */
+export async function updateLicenseCalculationsCloud(
+  keyHash: string,
+  enabledCalculations: EnabledCalculationsMap
+): Promise<void> {
+  requireCloudAdminUid();
+  if (!db) return;
+
+  const normalized = normalizeEnabledCalculations(enabledCalculations);
+  const now = serverTimestamp();
+  const batch = writeBatch(db);
+  batch.update(doc(db, ADMIN_LICENSES_COL, keyHash), {
+    enabledCalculations: normalized,
+    updatedAt: now,
+  });
+  batch.update(doc(db, LICENSES_COL, keyHash), {
+    enabledCalculations: normalized,
+    adminRevision: increment(1),
+    updatedAt: now,
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `${LICENSES_COL}/${keyHash}`);
+  }
+  dispatchLicenseChangeEvent();
+}
+
+/**
+ * Назначение до 3 мастер-лицензий ДЛЯ КОНКРЕТНОГО ПРИЛОЖЕНИЯ ('thermophysics' | 'ecology' | 'tgu')
+ * среди любых ключей реестра (не затрагивая мастер-статус в двух других приложениях).
+ */
+export async function setMasterKeysForAppCloud(
   allRecords: ManagedLicenseRecord[],
-  subject: LicenseSubject,
+  appId: AppId,
   targetKeyHashes: string[]
 ): Promise<void> {
   requireCloudAdminUid();
   if (!db) return;
 
-  const subjectRecords = allRecords.filter((r) => r.subject === subject);
-  const subjectHashSet = new Set(subjectRecords.map((r) => r.keyHash));
+  const allHashSet = new Set(allRecords.map((r) => r.keyHash));
   const nextHashes = Array.from(
-    new Set(targetKeyHashes.filter((h) => subjectHashSet.has(h)))
-  ).slice(0, MAX_MASTER_KEYS_PER_SUBJECT);
+    new Set(targetKeyHashes.filter((h) => allHashSet.has(h)))
+  ).slice(0, MAX_MASTER_KEYS_PER_APP);
   const nextSet = new Set(nextHashes);
 
-  const toClear = subjectRecords.filter((r) => r.isMaster && !nextSet.has(r.keyHash));
-  const toSet = subjectRecords.filter((r) => nextSet.has(r.keyHash) && !r.isMaster);
+  const updates: Array<{ record: ManagedLicenseRecord; nextMasterApps: AppId[] }> = [];
+  const clearedSet = new Set<string>();
+  const addedSet = new Set<string>();
 
-  if (toClear.length === 0 && toSet.length === 0) return;
+  for (const r of allRecords) {
+    const currentMasterApps = normalizeMasterApps(r.masterApps, r.isMaster, r.subject);
+    const hasAppNow = currentMasterApps.includes(appId);
+    const wantsApp = nextSet.has(r.keyHash);
+    if (hasAppNow !== wantsApp) {
+      const nextMasterApps = wantsApp
+        ? Array.from(new Set([...currentMasterApps, appId]))
+        : currentMasterApps.filter((a) => a !== appId);
+      updates.push({ record: r, nextMasterApps });
+      if (wantsApp) addedSet.add(r.keyHash);
+      else clearedSet.add(r.keyHash);
+    }
+  }
+
+  if (updates.length === 0) return;
 
   const batch = writeBatch(db);
   const now = serverTimestamp();
 
-  for (const r of toClear) {
-    batch.update(doc(db, ADMIN_LICENSES_COL, r.keyHash), {
-      isMaster: false,
+  for (const { record, nextMasterApps } of updates) {
+    const isMasterAny = nextMasterApps.length > 0;
+    batch.update(doc(db, ADMIN_LICENSES_COL, record.keyHash), {
+      masterApps: nextMasterApps,
+      isMaster: isMasterAny,
       updatedAt: now,
     });
-    batch.update(doc(db, LICENSES_COL, r.keyHash), {
-      isMaster: false,
+    batch.update(doc(db, LICENSES_COL, record.keyHash), {
+      masterApps: nextMasterApps,
+      isMaster: isMasterAny,
       adminRevision: increment(1),
       updatedAt: now,
     });
   }
 
-  for (const r of toSet) {
-    batch.update(doc(db, ADMIN_LICENSES_COL, r.keyHash), {
-      isMaster: true,
-      updatedAt: now,
-    });
-    batch.update(doc(db, LICENSES_COL, r.keyHash), {
-      isMaster: true,
-      adminRevision: increment(1),
-      updatedAt: now,
-    });
-  }
-
-  const firstHash = (toSet[0] ?? toClear[0]).keyHash;
   try {
     await batch.commit();
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `${LICENSES_COL}/${firstHash}`);
+    handleFirestoreError(error, OperationType.UPDATE, `${LICENSES_COL}/${updates[0].record.keyHash}`);
   }
 
-  // Немедленно обновляем активную облачную сессию своего предмета в текущем браузере
-  const clearedSet = new Set(toClear.map((r) => r.keyHash));
-  const setSet = new Set(toSet.map((r) => r.keyHash));
+  // Мгновенно синхронизируем активную сессию только выбранного приложения
+  const subject = appIdToLegacySubject(appId);
   for (const scope of ['cipher', 'basement'] as const) {
     const ses = getActiveLicenseSession(scope, subject);
     if (!ses) continue;
-    if (setSet.has(ses.keyHash)) {
+    const matchUpdate = updates.find((u) => u.record.keyHash === ses.keyHash);
+    if (!matchUpdate) continue;
+
+    if (addedSet.has(ses.keyHash)) {
       clearCalculationLock('cipher', subject);
       clearCalculationLock('basement', subject);
       saveActiveLicenseSession(scope, ses.keyHash, {
         isCloud: true,
         adminRevision: (ses.adminRevision ?? 0) + 1,
         isMaster: true,
+        masterApps: matchUpdate.nextMasterApps,
+        enabledCalculations: matchUpdate.record.enabledCalculations,
         subject,
+        appId,
       });
     } else if (clearedSet.has(ses.keyHash)) {
       saveActiveLicenseSession(scope, ses.keyHash, {
         isCloud: true,
         adminRevision: (ses.adminRevision ?? 0) + 1,
         isMaster: false,
+        masterApps: matchUpdate.nextMasterApps,
+        enabledCalculations: matchUpdate.record.enabledCalculations,
         subject,
+        appId,
       });
     }
   }
 
   dispatchLicenseChangeEvent();
+}
+
+export async function toggleMasterKeyForAppCloud(
+  allRecords: ManagedLicenseRecord[],
+  targetKeyHash: string,
+  appId: AppId,
+  makeMaster: boolean
+): Promise<void> {
+  const target = allRecords.find((r) => r.keyHash === targetKeyHash);
+  if (!target) throw new Error('Ключ не найден.');
+
+  const currentForApp = allRecords
+    .filter((r) => isMasterForApp(r.masterApps, appId, r.isMaster, r.subject))
+    .map((r) => r.keyHash);
+
+  if (makeMaster) {
+    if (currentForApp.includes(targetKeyHash)) return;
+    if (currentForApp.length >= MAX_MASTER_KEYS_PER_APP) {
+      throw new Error(
+        `Для приложения «${APP_DEFINITIONS[appId].label}» уже выбрано максимум ${MAX_MASTER_KEYS_PER_APP} мастер-лицензии. Сначала снимите одну из них.`
+      );
+    }
+    await setMasterKeysForAppCloud(allRecords, appId, [...currentForApp, targetKeyHash]);
+    return;
+  }
+
+  await setMasterKeysForAppCloud(
+    allRecords,
+    appId,
+    currentForApp.filter((h) => h !== targetKeyHash)
+  );
+}
+
+/** Обратная совместимость со старым API по предмету */
+export async function setMasterKeysForSubjectCloud(
+  allRecords: ManagedLicenseRecord[],
+  subject: LicenseSubject,
+  targetKeyHashes: string[]
+): Promise<void> {
+  await setMasterKeysForAppCloud(allRecords, subjectToAppId(subject), targetKeyHashes);
 }
 
 export async function toggleMasterKeyCloud(
@@ -978,52 +1562,30 @@ export async function toggleMasterKeyCloud(
 ): Promise<void> {
   const target = allRecords.find((r) => r.keyHash === targetKeyHash);
   if (!target) throw new Error('Ключ не найден.');
-  const currentForSubject = allRecords
-    .filter((r) => r.subject === target.subject && r.isMaster)
-    .map((r) => r.keyHash);
-
-  if (makeMaster) {
-    if (currentForSubject.includes(targetKeyHash)) return;
-    if (currentForSubject.length >= MAX_MASTER_KEYS_PER_SUBJECT) {
-      throw new Error(
-        `Для предмета «${SUBJECTS_INFO[target.subject].label}» уже выбрано максимум ${MAX_MASTER_KEYS_PER_SUBJECT} мастер-ключа. Сначала снимите один из них.`
-      );
-    }
-    await setMasterKeysForSubjectCloud(allRecords, target.subject, [
-      ...currentForSubject,
-      targetKeyHash,
-    ]);
-    return;
-  }
-
-  await setMasterKeysForSubjectCloud(
-    allRecords,
-    target.subject,
-    currentForSubject.filter((h) => h !== targetKeyHash)
-  );
+  await toggleMasterKeyForAppCloud(allRecords, targetKeyHash, subjectToAppId(target.subject), makeMaster);
 }
 
-/**
- * Назначение или снятие мастер-лицензии по паре в Firestore (оставлено для обратной совместимости).
- */
 export async function setMasterPairCloud(
   allRecords: ManagedLicenseRecord[],
   targetPairId: string | null,
   subject: LicenseSubject = CURRENT_APP_SUBJECT
 ): Promise<void> {
+  const appId = subjectToAppId(subject);
   const targetHashes = targetPairId
     ? allRecords
-        .filter((r) => r.pairId === targetPairId && r.subject === subject)
+        .filter((r) => r.pairId === targetPairId && (r.subject === subject || hasAnyAccessForApp(r.enabledCalculations, r.masterApps, appId)))
         .map((r) => r.keyHash)
-        .slice(0, MAX_MASTER_KEYS_PER_SUBJECT)
+        .slice(0, MAX_MASTER_KEYS_PER_APP)
     : [];
-  await setMasterKeysForSubjectCloud(allRecords, subject, targetHashes);
+  await setMasterKeysForAppCloud(allRecords, appId, targetHashes);
 }
 
 export async function updateLicenseOwnerCloud(
   keyHash: string,
   ownerName: string,
-  notes?: string
+  notes?: string,
+  telegram?: string,
+  phone?: string
 ): Promise<void> {
   requireCloudAdminUid();
   if (!db) return;
@@ -1038,6 +1600,14 @@ export async function updateLicenseOwnerCloud(
   if (notes !== undefined) {
     patch.notes = notes.trim().slice(0, 300);
   }
+  if (telegram !== undefined || phone !== undefined) {
+    const contactsCheck = validateLicenseContacts({ telegram, phone });
+    if (!contactsCheck.ok) {
+      throw new Error(contactsCheck.error || 'Некорректный формат контактов.');
+    }
+    if (telegram !== undefined) patch.telegram = contactsCheck.telegram;
+    if (phone !== undefined) patch.phone = contactsCheck.phone;
+  }
 
   try {
     await updateDoc(doc(db, ADMIN_LICENSES_COL, keyHash), patch);
@@ -1050,7 +1620,7 @@ export async function updateLicenseParamsCloud(
   keyHash: string,
   scope: LicenseScope,
   payload: {
-    cipherSnapshot?: DecodedCipher | null;
+    cipherSnapshot?: DecodedCipher | Record<string, unknown> | null;
     basementOverrides?: Partial<CalculationOverrides> | null;
     locked: boolean;
     rawCipherPreview?: string;
@@ -1107,3 +1677,5 @@ export async function deleteLicensesCloud(keyHashes: string[]): Promise<void> {
     handleFirestoreError(error, OperationType.DELETE, `${LICENSES_COL}/${keyHashes[0]}`);
   }
 }
+
+export { SUBJECTS_INFO, MAX_MASTER_KEYS_PER_SUBJECT };

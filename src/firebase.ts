@@ -21,8 +21,8 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
-export const ADMIN_EMAIL = 'vladautodesk2024@gmail.com';
-export const ADMIN_EMAILS = ['vladautodesk2024@gmail.com', 'vladsinkevich3@gmail.com'] as const;
+export const ADMIN_EMAIL = 'vladsinkevich3@gmail.com';
+export const ADMIN_EMAILS = ['vladsinkevich3@gmail.com', 'vladautodesk2024@gmail.com'] as const;
 export const FIREBASE_PROJECT_ID = firebaseConfig?.projectId || '';
 export const FIREBASE_AUTH_SETTINGS_URL = FIREBASE_PROJECT_ID
   ? `https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/authentication/settings`

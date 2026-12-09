@@ -28,7 +28,7 @@
     },
     "AdminLicenseMeta": {
       "title": "AdminLicenseMeta",
-      "description": "Admin-only PII and plaintext key metadata, split from operational license state so students cannot read keys or other users' names.",
+      "description": "Admin-only PII, contacts (Telegram, phone), enabled calculations, and plaintext key metadata, split from operational license state.",
       "type": "object",
       "properties": {
         "keyHash": {
@@ -51,19 +51,29 @@
           "minLength": 1,
           "maxLength": 120
         },
+        "telegram": {
+          "type": "string",
+          "description": "Normalized Telegram username (@handle) or empty string.",
+          "maxLength": 65
+        },
+        "phone": {
+          "type": "string",
+          "description": "Normalized phone number or empty string.",
+          "maxLength": 32
+        },
         "scope": {
           "type": "string",
-          "description": "License access scope.",
+          "description": "Legacy license access scope.",
           "enum": ["cipher", "basement"]
         },
         "subject": {
           "type": "string",
-          "description": "Target application/discipline for which this license is valid (teplofiz, tgu, or ecology).",
+          "description": "Primary legacy subject identifier (teplofiz, tgu, or ecology).",
           "enum": ["teplofiz", "tgu", "ecology"]
         },
         "pairId": {
           "type": "string",
-          "description": "Identifier grouping a user's paired cipher and basement licenses.",
+          "description": "Grouping identifier for unified keys or legacy pairs.",
           "minLength": 1,
           "maxLength": 64,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
@@ -87,7 +97,27 @@
         },
         "isMaster": {
           "type": "boolean",
-          "description": "Whether this license grants unrestricted master access without limits or passwords."
+          "description": "Mirrored summary flag indicating whether this key has master privileges in at least one app."
+        },
+        "masterApps": {
+          "type": "array",
+          "description": "List of apps (thermophysics, ecology, tgu) where this key acts as a master license (up to 3 per app).",
+          "items": {
+            "type": "string",
+            "enum": ["thermophysics", "ecology", "tgu"]
+          },
+          "maxItems": 3
+        },
+        "enabledCalculations": {
+          "type": "object",
+          "description": "Granular 5-calculation permission flags (thermophysics_1, thermophysics_2, ecology_1, ecology_2, tgu_1).",
+          "properties": {
+            "thermophysics_1": { "type": "boolean" },
+            "thermophysics_2": { "type": "boolean" },
+            "ecology_1": { "type": "boolean" },
+            "ecology_2": { "type": "boolean" },
+            "tgu_1": { "type": "boolean" }
+          }
         },
         "createdBy": {
           "type": "string",
@@ -111,7 +141,7 @@
     },
     "LicenseState": {
       "title": "LicenseState",
-      "description": "Operational license state keyed by SHA-256 key hash (no PII, no plaintext key). Enables key validation, cipher recall on re-activation, status revocation, and live admin parameter sync.",
+      "description": "Operational license state keyed by SHA-256 key hash (zero PII, zero plaintext keys).",
       "type": "object",
       "properties": {
         "keyHash": {
@@ -128,12 +158,12 @@
         },
         "subject": {
           "type": "string",
-          "description": "Target application/discipline for which this license is valid (teplofiz, tgu, or ecology).",
+          "description": "Primary legacy subject identifier (teplofiz, tgu, or ecology).",
           "enum": ["teplofiz", "tgu", "ecology"]
         },
         "pairId": {
           "type": "string",
-          "description": "Identifier grouping a user's paired cipher and basement licenses.",
+          "description": "Grouping identifier for unified keys or legacy pairs.",
           "minLength": 1,
           "maxLength": 64,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
@@ -167,19 +197,39 @@
         },
         "cipherSnapshot": {
           "type": "object",
-          "description": "Native Firestore map of DecodedCipher parameters bound to a cipher license."
+          "description": "Native Firestore map of DecodedCipher / TguCourseworkInput parameters."
         },
         "basementOverrides": {
           "type": "object",
-          "description": "Native Firestore map of basement CalculationOverrides bound to a basement license."
+          "description": "Native Firestore map of basement CalculationOverrides."
         },
         "isMaster": {
           "type": "boolean",
-          "description": "Admin-controlled flag granting unrestricted master access across all scopes and exports."
+          "description": "Summary flag indicating whether masterApps is non-empty."
+        },
+        "masterApps": {
+          "type": "array",
+          "description": "Apps for which this key has master privileges (up to 3 keys per app).",
+          "items": {
+            "type": "string",
+            "enum": ["thermophysics", "ecology", "tgu"]
+          },
+          "maxItems": 3
+        },
+        "enabledCalculations": {
+          "type": "object",
+          "description": "Granular 5-calculation permission flags.",
+          "properties": {
+            "thermophysics_1": { "type": "boolean" },
+            "thermophysics_2": { "type": "boolean" },
+            "ecology_1": { "type": "boolean" },
+            "ecology_2": { "type": "boolean" },
+            "tgu_1": { "type": "boolean" }
+          }
         },
         "adminRevision": {
           "type": "number",
-          "description": "Monotonic counter incremented on admin parameter updates."
+          "description": "Monotonic counter incremented on admin parameter or permission updates."
         },
         "createdBy": {
           "type": "string",
@@ -200,6 +250,220 @@
         }
       },
       "required": ["keyHash", "scope", "pairId", "active", "activated", "locked", "adminRevision", "createdBy", "createdAt", "updatedAt"]
+    },
+    "ChangeRequest": {
+      "title": "ChangeRequest",
+      "description": "User-submitted request for access changes, key unlock, or variant changes across the 3 apps.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "appId": {
+          "type": "string",
+          "enum": ["thermophysics", "ecology", "tgu"],
+          "description": "Origin application identifier."
+        },
+        "appLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "requesterName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "telegram": {
+          "type": "string",
+          "maxLength": 65
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "keyHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "keyPreview": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "message": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 1000
+        },
+        "requestedCalculations": {
+          "type": "array",
+          "maxItems": 5,
+          "items": {
+            "type": "string",
+            "enum": ["thermophysics_1", "thermophysics_2", "ecology_1", "ecology_2", "tgu_1"]
+          }
+        },
+        "requestedChanges": {
+          "type": "array",
+          "maxItems": 15,
+          "description": "Structured list of requested parameter or access changes (field -> currentValue -> targetValue).",
+          "items": {
+            "type": "object",
+            "properties": {
+              "fieldKey": { "type": "string", "minLength": 1, "maxLength": 64 },
+              "fieldLabel": { "type": "string", "minLength": 1, "maxLength": 120 },
+              "currentValue": { "type": "string", "maxLength": 240 },
+              "targetValue": { "type": "string", "minLength": 1, "maxLength": 240 }
+            }
+          }
+        },
+        "status": {
+          "type": "string",
+          "enum": ["new", "in_progress", "resolved", "rejected"]
+        },
+        "adminComment": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "resolvedBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "resolvedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "appId", "appLabel", "requesterName", "message", "status", "requestedCalculations", "createdAt", "updatedAt"]
+    },
+    "LicenseChangeHistoryEntry": {
+      "title": "LicenseChangeHistoryEntry",
+      "description": "Immutable admin audit log entry recording parameter, permission, unlock, or owner modifications made to a license.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "keyHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "keyPreview": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "ownerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "appId": {
+          "type": "string",
+          "enum": ["thermophysics", "ecology", "tgu"]
+        },
+        "actionType": {
+          "type": "string",
+          "enum": [
+            "request_applied",
+            "params_updated",
+            "permissions_updated",
+            "unlocked",
+            "status_changed",
+            "master_changed",
+            "owner_updated"
+          ]
+        },
+        "changes": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "type": "object",
+            "properties": {
+              "fieldLabel": { "type": "string", "minLength": 1, "maxLength": 120 },
+              "oldValue": { "type": "string", "maxLength": 240 },
+              "newValue": { "type": "string", "maxLength": 240 }
+            }
+          }
+        },
+        "requestId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "comment": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "changedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "keyHash", "ownerName", "appId", "actionType", "changes", "changedBy", "createdAt"]
+    },
+    "AdminNotificationSettings": {
+      "title": "AdminNotificationSettings",
+      "description": "Admin-only notification settings including private Telegram Bot credentials, email, webhook, browser push, and sound preferences.",
+      "type": "object",
+      "properties": {
+        "emailNotifyEnabled": { "type": "boolean" },
+        "adminEmail": { "type": "string", "maxLength": 200 },
+        "webhookNotifyEnabled": { "type": "boolean" },
+        "webhookUrl": { "type": "string", "maxLength": 500 },
+        "telegramBotToken": { "type": "string", "maxLength": 200 },
+        "telegramChatId": { "type": "string", "maxLength": 64 },
+        "browserPushEnabled": { "type": "boolean" },
+        "soundEnabled": { "type": "boolean" },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["emailNotifyEnabled", "adminEmail", "webhookNotifyEnabled", "webhookUrl", "telegramBotToken", "telegramChatId", "browserPushEnabled", "soundEnabled", "updatedBy", "updatedAt"]
+    },
+    "NotificationDispatchSettings": {
+      "title": "NotificationDispatchSettings",
+      "description": "Non-secret public dispatch configuration enabling automatic Email/Webhook alerts when a student submits a change request.",
+      "type": "object",
+      "properties": {
+        "emailNotifyEnabled": { "type": "boolean" },
+        "adminEmail": { "type": "string", "maxLength": 200 },
+        "webhookNotifyEnabled": { "type": "boolean" },
+        "webhookUrl": { "type": "string", "maxLength": 500 },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["emailNotifyEnabled", "adminEmail", "webhookNotifyEnabled", "webhookUrl", "updatedBy", "updatedAt"]
     },
     "CreatorContactSettings": {
       "title": "CreatorContactSettings",
@@ -259,15 +523,27 @@
     },
     "/admin_licenses/{keyHash}": {
       "schema": { "$ref": "#/entities/AdminLicenseMeta" },
-      "description": "Admin-only license registry containing plaintext keys and owner names."
+      "description": "Admin-only license registry containing plaintext keys, contacts, and owner names."
     },
     "/licenses/{keyHash}": {
       "schema": { "$ref": "#/entities/LicenseState" },
       "description": "Operational license documents addressed directly by SHA-256 key hash."
     },
+    "/change_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/ChangeRequest" },
+      "description": "User change requests tagged by origin appId (thermophysics, ecology, tgu) and structured requestedChanges."
+    },
+    "/license_change_history/{entryId}": {
+      "schema": { "$ref": "#/entities/LicenseChangeHistoryEntry" },
+      "description": "Immutable admin audit log of all license changes."
+    },
+    "/admin_settings/{docId}": {
+      "schema": { "$ref": "#/entities/AdminNotificationSettings" },
+      "description": "Admin-only notification settings containing private Telegram Bot credentials."
+    },
     "/app_settings/{docId}": {
       "schema": { "$ref": "#/entities/CreatorContactSettings" },
-      "description": "Public singleton app settings documents (only docId='creator_contact' is readable)."
+      "description": "Public singleton app settings documents (creator_contact and non-secret notification_dispatch)."
     }
   }
 }

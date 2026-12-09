@@ -20,6 +20,7 @@ import {
   Droplets,
   Gauge,
   TrendingUp,
+  MessageSquarePlus,
 } from 'lucide-react';
 import { TGU_FUEL_VARIANTS } from '../data/tguFuels';
 import {
@@ -52,6 +53,7 @@ interface TguCalculatorProps {
   isMaster: boolean;
   onRequireLicense: (message?: string) => void;
   onOpenLicenseModal: () => void;
+  onOpenChangeRequest?: () => void;
   onOpenProjects: () => void;
   onPrintReport: () => void;
 }
@@ -107,6 +109,7 @@ export const TguCalculator: React.FC<TguCalculatorProps> = ({
   isMaster,
   onRequireLicense,
   onOpenLicenseModal,
+  onOpenChangeRequest,
   onOpenProjects,
   onPrintReport,
 }) => {
@@ -298,7 +301,7 @@ export const TguCalculator: React.FC<TguCalculatorProps> = ({
       {isVariantLocked && !isMaster && (
         <div
           data-testid="tgu-variant-locked-banner"
-          className="bg-amber-950/35 border border-amber-500/40 rounded-xl px-4 py-2.5 text-xs text-amber-200 flex items-center justify-between gap-3 print:hidden"
+          className="bg-amber-950/35 border border-amber-500/40 rounded-xl px-4 py-2.5 text-xs text-amber-200 flex flex-wrap items-center justify-between gap-3 print:hidden"
         >
           <div className="flex items-center gap-2">
             <Lock className="w-4 h-4 text-amber-400 shrink-0" />
@@ -306,6 +309,17 @@ export const TguCalculator: React.FC<TguCalculatorProps> = ({
               <b>Вариант расчёта зафиксирован после нажатия «Рассчитать»</b> (шифр {calc.fuel.code}, {calc.boiler.name}). Изменение шифра топлива, котла и расчётных параметров заблокировано.
             </span>
           </div>
+          {onOpenChangeRequest && (
+            <button
+              type="button"
+              onClick={onOpenChangeRequest}
+              data-testid="tgu-locked-change-request-btn"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-600/25 hover:bg-sky-600/40 text-sky-200 border border-sky-500/40 font-semibold shrink-0 cursor-pointer transition"
+            >
+              <MessageSquarePlus className="w-3.5 h-3.5" />
+              <span>Запросить изменение</span>
+            </button>
+          )}
         </div>
       )}
       {!isVariantLocked && isDirty && (

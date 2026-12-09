@@ -14,16 +14,17 @@ import {
   Lock,
   Unlock,
   RotateCcw,
-  Sparkles,
   Layers,
   Building,
-  HelpCircle,
   Eye,
   EyeOff,
   Crown,
+  MessageSquarePlus,
 } from 'lucide-react';
 import {
+  APP_DEFINITIONS,
   ActivationResult,
+  CALCULATION_DEFINITIONS,
   CURRENT_APP_SUBJECT,
   LicenseScope,
   LicenseStatus,
@@ -32,8 +33,10 @@ import {
   SUBJECTS_INFO,
   clearAllLicenses,
   clearLicense,
+  getAnyActiveSessionForSubject,
   getLicenseStatus,
   isMasterLicenseActive,
+  subjectToAppId,
   subscribeLicenseChanges,
 } from '../logic/license';
 import { activateLicenseWithCloud } from '../logic/firebaseLicense';
@@ -44,6 +47,7 @@ interface LicenseModalProps {
   initialScope?: LicenseScope;
   onClose: () => void;
   onSuccess?: (scope: LicenseScope, result: ActivationResult) => void;
+  onOpenChangeRequest?: () => void;
 }
 
 export const LicenseModal: React.FC<LicenseModalProps> = ({
@@ -52,6 +56,7 @@ export const LicenseModal: React.FC<LicenseModalProps> = ({
   initialScope = 'cipher',
   onClose,
   onSuccess,
+  onOpenChangeRequest,
 }) => {
   const [activeScope, setActiveScope] = useState<LicenseScope>(initialScope);
   const [licenseStatus, setLicenseStatus] = useState<LicenseStatus>(() =>
@@ -119,6 +124,9 @@ export const LicenseModal: React.FC<LicenseModalProps> = ({
   const isSingleKey = subject === 'tgu';
   const currentScopeInfo = SCOPES_INFO[activeScope];
   const isCurrentActive = isSingleKey ? licenseStatus.cipher || licenseStatus.basement : licenseStatus[activeScope];
+  const appId = subjectToAppId(subject);
+  const activeSession = getAnyActiveSessionForSubject(subject);
+  const appCalcKeys = APP_DEFINITIONS[appId].calculationKeys;
 
   const handleActivate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -206,10 +214,10 @@ export const LicenseModal: React.FC<LicenseModalProps> = ({
               </h2>
               <p className="text-xs text-slate-400 mt-0.5">
                 {subject === 'tgu'
-                  ? 'Один ключ ТГУ (TGU-...) открывает все расчёты и отчёты, кроме Excel (.xlsm)'
+                  ? 'Подходит единый ключ (UNI-...) или ключ ТГУ (TGU-...)'
                   : subject === 'ecology'
-                  ? 'Только ключи «Экология» (E...)'
-                  : 'Только ключи «Теплофизика» (C... и B...)'}
+                  ? 'Подходит единый ключ (UNI-...) или ключ Экологии (E...)'
+                  : 'Подходит единый ключ (UNI-...) или ключи Теплофизики (C... / B...)'}
               </p>
             </div>
           </div>
@@ -313,7 +321,7 @@ export const LicenseModal: React.FC<LicenseModalProps> = ({
             </div>
           </div>
 
-          {/* Статус отчётности */}
+          {/* Статус отчётности и открытых расчётов */}
           <div
             className={`flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl border text-[11px] ${
               isMaster || isCurrentActive
@@ -337,6 +345,31 @@ export const LicenseModal: React.FC<LicenseModalProps> = ({
               {isMaster ? 'ОТКРЫТО (мастер)' : isCurrentActive ? 'ОТКРЫТО' : 'Нужен ключ ТГУ'}
             </span>
           </div>
+
+          {activeSession?.enabledCalculations && (
+            <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-3 space-y-2">
+              <div className="text-[11px] font-semibold text-slate-400">
+                Права активного ключа в «{subjectInfo.label}»:
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {appCalcKeys.map((ck) => {
+                  const enabled = isMaster || Boolean(activeSession.enabledCalculations?.[ck]);
+                  return (
+                    <span
+                      key={ck}
+                      className={`text-[10px] font-semibold px-2 py-0.5 rounded border ${
+                        enabled
+                          ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
+                          : 'bg-slate-900 text-slate-500 border-slate-800'
+                      }`}
+                    >
+                      {CALCULATION_DEFINITIONS[ck].shortLabel}: {enabled ? 'Открыт' : 'Закрыт'}
+                    </span>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {/* Список возможностей */}
           <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-3.5 space-y-2">
@@ -385,12 +418,12 @@ export const LicenseModal: React.FC<LicenseModalProps> = ({
                   autoComplete="off"
                   placeholder={
                     subject === 'tgu'
-                      ? 'Например: TGU-XXXX-XXXX-XXXX'
+                      ? 'Например: UNI-XXXX-XXXX-XXXX или TGU-XXXX-XXXX-XXXX'
                       : subject === 'ecology'
-                      ? 'Например: ECO-C-XXXX-XXXX-XXXX'
+                      ? 'Например: UNI-XXXX-XXXX-XXXX или ECO-C-XXXX-XXXX-XXXX'
                       : activeScope === 'cipher'
-                      ? 'Например: C-XXXX-XXXX-XXXX'
-                      : 'Например: B-XXXX-XXXX-XXXX'
+                      ? 'Например: UNI-XXXX-XXXX-XXXX или C-XXXX-XXXX-XXXX'
+                      : 'Например: UNI-XXXX-XXXX-XXXX или B-XXXX-XXXX-XXXX'
                   }
                   disabled={isSubmitting}
                   className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3.5 py-2.5 pr-10 text-sm font-mono text-white placeholder-slate-600 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 transition"
@@ -469,6 +502,26 @@ export const LicenseModal: React.FC<LicenseModalProps> = ({
               </div>
             </div>
           </form>
+
+          {onOpenChangeRequest && (
+            <div className="pt-2 border-t border-slate-800/80 flex items-center justify-between gap-2">
+              <span className="text-[11px] text-slate-400">
+                Нужно открыть расчёт или сменить вариант?
+              </span>
+              <button
+                type="button"
+                data-testid="license-open-change-request"
+                onClick={() => {
+                  onClose();
+                  onOpenChangeRequest();
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-sky-600/20 hover:bg-sky-600/35 text-sky-300 border border-sky-500/40 transition cursor-pointer shrink-0"
+              >
+                <MessageSquarePlus className="w-3.5 h-3.5" />
+                <span>Подать заявку</span>
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </div>

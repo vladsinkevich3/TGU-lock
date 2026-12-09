@@ -11,6 +11,7 @@ import { TguCalculator } from './components/TguCalculator';
 import { TguProjectsModal } from './components/TguProjectsModal';
 import { InstructionModal } from './components/InstructionModal';
 import { LicenseModal } from './components/LicenseModal';
+import { ChangeRequestModal } from './components/ChangeRequestModal';
 import { AdminLicensesTab } from './components/AdminLicensesTab';
 import {
   TguCourseworkInput,
@@ -40,6 +41,18 @@ import {
   subscribeCreatorContactChanges,
   fetchCreatorContactFromCloud,
 } from './logic/creatorSettings';
+import { auth, isSignedInAdmin } from './firebase';
+import { onAuthStateChanged } from 'firebase/auth';
+import {
+  ChangeRequestRecord,
+  dispatchAdminTelegramNotification,
+  fetchAdminNotificationSettingsFromCloud,
+  getLocalNotificationSettings,
+  hasRequestBeenNotified,
+  playAdminAlertChime,
+  showBrowserChangeRequestNotification,
+  subscribeAdminChangeRequestsCloud,
+} from './licensing';
 
 const VALID_TGU_TABS: ReadonlySet<string> = new Set([
   'overview',
@@ -113,6 +126,7 @@ export default function App() {
 
   const [isProjectsModalOpen, setIsProjectsModalOpen] = useState<boolean>(false);
   const [isLicenseModalOpen, setIsLicenseModalOpen] = useState<boolean>(false);
+  const [isChangeRequestModalOpen, setIsChangeRequestModalOpen] = useState<boolean>(false);
   const [isInstructionModalOpen, setIsInstructionModalOpen] = useState<boolean>(() => {
     try {
       if (typeof window !== 'undefined' && window.location.hash.toLowerCase() === '#admin') {
@@ -184,6 +198,64 @@ export default function App() {
     return unsub;
   }, []);
 
+  // Фоновый наблюдатель входящих заявок для вошедшего администратора (звук, браузер, Telegram)
+  const knownReqIdsRef = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    if (!auth) return;
+    let unsubCloud: (() => void) | null = null;
+    const unsubAuth = onAuthStateChanged(auth, (user) => {
+      if (unsubCloud) {
+        unsubCloud();
+        unsubCloud = null;
+      }
+      if (!isSignedInAdmin(user)) {
+        knownReqIdsRef.current = null;
+        return;
+      }
+      void fetchAdminNotificationSettingsFromCloud();
+      unsubCloud = subscribeAdminChangeRequestsCloud(
+        (records: ChangeRequestRecord[]) => {
+          const settings = getLocalNotificationSettings();
+          if (knownReqIdsRef.current === null) {
+            knownReqIdsRef.current = new Set(records.map((r) => r.id));
+            // Если появились совсем свежие необработанные заявки (за последний час) и админ только вошёл — досылаем Telegram при наличии токена
+            const nowMs = Date.now();
+            for (const req of records) {
+              const createdMs = req.createdAt ? Date.parse(req.createdAt) : 0;
+              if (
+                req.status === 'new' &&
+                nowMs - createdMs <= 3600_000 &&
+                !hasRequestBeenNotified(req.id)
+              ) {
+                void dispatchAdminTelegramNotification(req, settings);
+              }
+            }
+            return;
+          }
+
+          for (const req of records) {
+            if (!knownReqIdsRef.current.has(req.id)) {
+              knownReqIdsRef.current.add(req.id);
+              if (req.status === 'new') {
+                showToast(`Новый запрос на изменение: ${req.requesterName} (${req.appLabel})`);
+                if (settings.soundEnabled) playAdminAlertChime();
+                if (settings.browserPushEnabled) showBrowserChangeRequestNotification(req);
+                void dispatchAdminTelegramNotification(req, settings);
+              }
+            }
+          }
+        },
+        () => {
+          // Игнорируем временные ошибки фоновой подписки
+        }
+      );
+    });
+    return () => {
+      unsubAuth();
+      if (unsubCloud) unsubCloud();
+    };
+  }, [showToast]);
+
   // Синхронизация статусов лицензий ТГУ
   useEffect(() => {
     const unsubscribe = subscribeLicenseChanges(() => {
@@ -231,7 +303,9 @@ export default function App() {
           showToast('Ваша лицензия ТГУ отключена администратором.');
         },
         onRemoteUpdate: (payload, isAdminPush) => {
+          const nextStatus = getLicenseStatus('tgu');
           const nextMaster = isMasterLicenseActive('tgu') || Boolean(payload.isMaster);
+          setTguLicenseStatus(nextStatus);
           setIsTguMasterMode(nextMaster);
           if (nextMaster) {
             setIsVariantLocked(false);
@@ -247,12 +321,12 @@ export default function App() {
             setCommittedInput(restored);
             setIsVariantLocked(true);
             if (isAdminPush) {
-              showToast('Параметры варианта ТГУ обновлены администратором.');
+              showToast('Параметры варианта или права ТГУ обновлены администратором.');
             }
           } else if (!payload.locked && isAdminPush) {
             clearCalculationLock('cipher', 'tgu');
             setIsVariantLocked(false);
-            showToast('Фиксация варианта ТГУ снята администратором — можно выбрать новый вариант.');
+            showToast('Права или фиксация варианта ТГУ обновлены администратором.');
           }
         },
       },
@@ -261,7 +335,13 @@ export default function App() {
   }, [tguLicenseStatus.cipher, tguLicenseStatus.basement, tguCipherKeyHash, tguBasementKeyHash, showToast]);
 
   const handleLocalActiveLicenseUpdated = useCallback((record: ManagedLicenseRecord) => {
-    if (record.subject !== 'tgu') return;
+    const touchesTgu =
+      record.subject === 'tgu' ||
+      Boolean(record.enabledCalculations?.tgu_1) ||
+      Boolean(record.masterApps?.includes('tgu')) ||
+      record.keyHash === tguCipherKeyHash ||
+      record.keyHash === tguBasementKeyHash;
+    if (!touchesTgu) return;
     const nextMaster = isMasterLicenseActive('tgu');
     const nextLocked = !nextMaster && isCalculationLocked('cipher', 'tgu');
     setIsTguMasterMode(nextMaster);
@@ -270,9 +350,9 @@ export default function App() {
     setTguBasementKeyHash(getActiveKeyHash('basement', 'tgu'));
     setIsVariantLocked(nextLocked);
     if (!nextLocked && !record.locked) {
-      showToast('Фиксация варианта ТГУ снята.');
+      showToast('Фиксация варианта или права ТГУ обновлены.');
     }
-  }, [showToast]);
+  }, [showToast, tguCipherKeyHash, tguBasementKeyHash]);
 
   const effectiveTguMaster = isTguMasterMode;
   const effectiveTguLicensed =
@@ -412,6 +492,7 @@ export default function App() {
         isTguMasterMode={effectiveTguMaster}
         isBothTguKeysActive={isBothTguKeysActive}
         onOpenLicenseModal={() => setIsLicenseModalOpen(true)}
+        onOpenChangeRequest={() => setIsChangeRequestModalOpen(true)}
         onSecretAdminTrigger={openHiddenAdminTab}
       />
 
@@ -442,6 +523,7 @@ export default function App() {
             isMaster={effectiveTguMaster}
             onRequireLicense={requireTguLicense}
             onOpenLicenseModal={() => setIsLicenseModalOpen(true)}
+            onOpenChangeRequest={() => setIsChangeRequestModalOpen(true)}
             onOpenProjects={() => setIsProjectsModalOpen(true)}
             onPrintReport={handlePrintReport}
           />
@@ -494,6 +576,22 @@ export default function App() {
         initialScope="cipher"
         onClose={() => setIsLicenseModalOpen(false)}
         onSuccess={handleLicenseActivated}
+        onOpenChangeRequest={() => setIsChangeRequestModalOpen(true)}
+      />
+
+      <ChangeRequestModal
+        isOpen={isChangeRequestModalOpen}
+        appId="tgu"
+        activeKeyHash={tguCipherKeyHash || tguBasementKeyHash}
+        activeKeyPreview={
+          tguCipherKeyHash || tguBasementKeyHash
+            ? `Ключ ${(tguCipherKeyHash || tguBasementKeyHash)!.slice(0, 8).toUpperCase()}…`
+            : undefined
+        }
+        currentTguInput={committedInput}
+        adminTelegram={creatorInfo.telegram}
+        onClose={() => setIsChangeRequestModalOpen(false)}
+        onSubmitted={showToast}
       />
 
       <InstructionModal
