@@ -261,7 +261,7 @@ export async function submitChangeRequest(
     appLabel,
     requesterName,
     message,
-    status: 'new',
+    status: 'pending',
     requestedCalculations: cleanRequestedCalcs,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
@@ -307,14 +307,14 @@ function mapCloudDocToRequest(d: QueryDocumentSnapshot<DocumentData>): ChangeReq
       : [],
     requestedChanges: sanitizeRequestedChanges(data.requestedChanges),
     status:
-      data.status === 'in_progress' ||
-      data.status === 'resolved' ||
-      data.status === 'rejected'
+      data.status === 'approved' || data.status === 'resolved'
+        ? 'resolved'
+        : data.status === 'in_progress' || data.status === 'rejected'
         ? data.status
         : 'new',
-    adminComment: typeof data.adminComment === 'string' ? data.adminComment : undefined,
-    resolvedBy: typeof data.resolvedBy === 'string' ? data.resolvedBy : undefined,
-    resolvedAt: tsToIso(data.resolvedAt as Timestamp | null | undefined),
+    adminComment: typeof data.adminComment === 'string' ? data.adminComment : typeof data.adminNote === 'string' ? data.adminNote : undefined,
+    resolvedBy: typeof data.resolvedBy === 'string' ? data.resolvedBy : typeof data.reviewedBy === 'string' ? data.reviewedBy : undefined,
+    resolvedAt: tsToIso((data.resolvedAt ?? data.reviewedAt) as Timestamp | null | undefined),
     createdAt: tsToIso(data.createdAt as Timestamp | null | undefined),
     updatedAt: tsToIso(data.updatedAt as Timestamp | null | undefined),
     source: 'cloud',
