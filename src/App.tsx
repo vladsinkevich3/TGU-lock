@@ -6,7 +6,7 @@
 
 import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import confetti from 'canvas-confetti';
-import { Header, TguNavTab } from './components/Header';
+import {Header, TguNavTab } from './components/Header';
 import { TguCalculator } from './components/TguCalculator';
 import { TguProjectsModal } from './components/TguProjectsModal';
 import { InstructionModal } from './components/InstructionModal';
@@ -34,7 +34,11 @@ import {
   subscribeLicenseChanges,
 } from './logic/license';
 import { TGU_BOILERS_CATALOG } from './data/tguBoilers';
-import { subscribeToActiveLicenseCloud, syncLockToCloud } from './logic/firebaseLicense';
+import { subscribeToActiveLicenseCloud, syncLockToCloud,
+  activateLicenseWithCloud,
+  loadCentralLicenseByKeyForAdmin,
+  updateLicenseParamsCloud,
+} from './logic/firebaseLicense';
 import {
   CreatorContactInfo,
   getLocalCreatorContact,
@@ -42,7 +46,10 @@ import {
   subscribeCreatorContactChanges,
   fetchCreatorContactFromCloud,
 } from './logic/creatorSettings';
-import { auth, isSignedInAdmin } from './firebase';
+import { auth, isSignedInAdmin,
+  auth,
+  signInAdminWithGoogle,
+} from './firebase';
 import { onAuthStateChanged } from 'firebase/auth';
 import {
   ChangeRequestRecord,
@@ -104,6 +111,14 @@ export default function App() {
   const [draftInput, setDraftInput] = useState<TguCourseworkInput>(() => initialTgu.input);
   const [committedInput, setCommittedInput] = useState<TguCourseworkInput>(() => initialTgu.input);
   const [isVariantLocked, setIsVariantLocked] = useState<boolean>(() => initialTgu.locked);
+  // CENTRAL_TGU_ADMIN_EDIT_V1
+  const [centralAdminEdit, setCentralAdminEdit] = useState<{
+    keyHash: string;
+    keyCode: string;
+    ownerName: string;
+    keepLocked: boolean;
+    saving: boolean;
+  } | null>(null);
 
   const [tguLicenseStatus, setTguLicenseStatus] = useState<LicenseStatus>(() =>
     getLicenseStatus('tgu')
@@ -374,7 +389,7 @@ export default function App() {
     }
   }, [showToast, tguCipherKeyHash, tguBasementKeyHash]);
 
-  const effectiveTguMaster = isTguMasterMode;
+  const effectiveTguMaster = isTguMasterMode || centralAdminEdit !== null;
   const effectiveTguLicensed =
     effectiveTguMaster ||
     tguLicenseStatus.cipher ||
@@ -419,6 +434,86 @@ export default function App() {
     },
     [draftInput, isVariantLocked, effectiveTguLicensed, effectiveTguMaster]
   );
+
+  // CENTRAL_AUTO_KEY_EFFECT_V1
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const autoKey = (params.get('autoKey') || '').trim();
+    if (!autoKey) return;
+    const isAdminLink = params.get('adminMode') === 'true';
+    let cancelled = false;
+
+    (async () => {
+      try {
+        const res = await activateLicenseWithCloud('cipher', autoKey, 'tgu');
+        if (cancelled) return;
+        const nextStatus = getLicenseStatus('tgu');
+        setTguLicenseStatus(nextStatus);
+        setTguCipherKeyHash(getActiveKeyHash('cipher', 'tgu'));
+        setTguBasementKeyHash(getActiveKeyHash('basement', 'tgu'));
+        setIsTguMasterMode(isMasterLicenseActive('tgu') || Boolean(res.isMaster));
+
+        if (!isAdminLink) return;
+        const loaded = await loadCentralLicenseByKeyForAdmin(autoKey);
+        if (cancelled || !loaded) return;
+
+        if (isTguSnapshot(loaded.cipherSnapshot)) {
+          const restored = { ...DEFAULT_TGU_SARATOV_MOSCOW_INPUT, ...loaded.cipherSnapshot };
+          setDraftInput(restored);
+          setCommittedInput(restored);
+        }
+        setIsVariantLocked(false);
+        setCentralAdminEdit({
+          keyHash: loaded.keyHash,
+          keyCode: loaded.keyCode,
+          ownerName: loaded.ownerName,
+          keepLocked: loaded.locked,
+          saving: false,
+        });
+        showToast(`Открыт расчёт ТГУ пользователя «${loaded.ownerName}» в режиме редактирования.`);
+      } catch (err) {
+        console.warn('Ошибка авто-загрузки ?autoKey в ТГУ:', err);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const handleSaveCentralTguAdminEdit = async () => {
+    if (!centralAdminEdit || centralAdminEdit.saving) return;
+    if (!isSignedInAdmin(auth?.currentUser)) {
+      try {
+        const u = await signInAdminWithGoogle();
+        if (!isSignedInAdmin(u)) {
+          showToast('Выбранный аккаунт не имеет прав администратора.');
+          return;
+        }
+      } catch {
+        showToast('Войдите через Google как администратор для сохранения в Firebase.');
+        return;
+      }
+    }
+    setCentralAdminEdit((prev) => (prev ? { ...prev, saving: true } : null));
+    try {
+      const nextInput: TguCourseworkInput = { ...draftInput };
+      setCommittedInput(nextInput);
+      const preview = formatTguVariantPreview(nextInput);
+      await updateLicenseParamsCloud(centralAdminEdit.keyHash, 'cipher', {
+        cipherSnapshot: nextInput as unknown as Record<string, unknown>,
+        locked: centralAdminEdit.keepLocked,
+        rawCipherPreview: preview,
+      });
+      setCentralAdminEdit(null);
+      showToast(`Параметры ТГУ сохранены пользователю (${preview})!`);
+    } catch (err) {
+      setCentralAdminEdit((prev) => (prev ? { ...prev, saving: false } : null));
+      showToast(err instanceof Error ? err.message : 'Ошибка сохранения в Firebase.');
+    }
+  };
 
   const handleCalculate = useCallback(() => {
     if (isVariantLocked && effectiveTguLicensed && !effectiveTguMaster) {
@@ -522,6 +617,48 @@ export default function App() {
       {toastMessage && (
         <div className="fixed bottom-6 right-6 z-50 bg-emerald-600 text-white px-4 py-2.5 rounded-xl shadow-xl border border-emerald-500 font-medium text-xs flex items-center space-x-2 max-w-md print:hidden">
           <span>{toastMessage}</span>
+        </div>
+      )}
+
+      {centralAdminEdit && (
+        <div className="bg-indigo-950/95 border-b border-indigo-500/50 px-4 py-2.5 text-xs text-white sticky top-[57px] z-30 shadow-lg print:hidden">
+          <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="font-bold text-indigo-200">
+                Редактирование ТГУ: {centralAdminEdit.ownerName} ({centralAdminEdit.keyCode})
+              </span>
+              <label className="inline-flex items-center gap-1.5 text-indigo-100 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={centralAdminEdit.keepLocked}
+                  onChange={(e) =>
+                    setCentralAdminEdit((prev) =>
+                      prev ? { ...prev, keepLocked: e.target.checked } : null
+                    )
+                  }
+                />
+                <span>Фиксировать вариант</span>
+              </label>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={centralAdminEdit.saving}
+                onClick={() => setCentralAdminEdit(null)}
+                className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 cursor-pointer"
+              >
+                Закрыть панель
+              </button>
+              <button
+                type="button"
+                disabled={centralAdminEdit.saving}
+                onClick={() => void handleSaveCentralTguAdminEdit()}
+                className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold cursor-pointer disabled:opacity-50"
+              >
+                {centralAdminEdit.saving ? 'Сохранение...' : 'Сохранить пользователю'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
