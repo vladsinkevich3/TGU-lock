@@ -92,54 +92,7 @@ import {
 } from './license';
 
 
-// CENTRAL_STRICT_ACCESS_HELPER_V1
-function hasCentralGranularAccess(
-  data: Record<string, unknown>,
-  scope: string
-): { allowed: boolean; isMasterForApp: boolean } {
-  const targetApp = 'tgu';
-  const masterApps = Array.isArray(data.masterApps) ? (data.masterApps as string[]) : null;
-  const isMasterForApp = masterApps
-    ? masterApps.includes(targetApp)
-    : Boolean(data.isMaster);
 
-  if (isMasterForApp) {
-    return { allowed: true, isMasterForApp: true };
-  }
-
-  const calcs =
-    data.enabledCalculations && typeof data.enabledCalculations === 'object'
-      ? (data.enabledCalculations as Record<string, unknown>)
-      : null;
-  if (calcs) {
-    const wantedCalc = scope === 'basement' ? 'tgu_1' : 'tgu_1';
-    if (wantedCalc in calcs) {
-      return { allowed: Boolean(calcs[wantedCalc]), isMasterForApp: false };
-    }
-    if ('tgu_1' in calcs || 'tgu_1' in calcs) {
-      return {
-        allowed: Boolean(calcs['tgu_1'] || calcs['tgu_1']),
-        isMasterForApp: false,
-      };
-    }
-  }
-
-  const mods =
-    data.allowedModules && typeof data.allowedModules === 'object' && !Array.isArray(data.allowedModules)
-      ? (data.allowedModules as Record<string, unknown>)
-      : null;
-  if (mods) {
-    const wantedMod = scope === 'basement' ? 'calc_5' : 'calc_5';
-    if (wantedMod in mods) {
-      return { allowed: Boolean(mods[wantedMod]), isMasterForApp: false };
-    }
-  }
-
-  return {
-    allowed: data.scope === scope,
-    isMasterForApp: false,
-  };
-}
 
 const LICENSES_COL = 'licenses';
 const ADMIN_LICENSES_COL = 'admin_licenses';
@@ -159,9 +112,6 @@ interface CloudLicenseStateDoc {
   cipherSnapshot?: DecodedCipher | null;
   basementOverrides?: Partial<CalculationOverrides> | null;
   isMaster?: boolean;
-  masterApps?: string[];
-  enabledCalculations?: Record<string, boolean>;
-  allowedModules?: Record<string, boolean>;
   masterApps?: AppId[];
   enabledCalculations?: Partial<EnabledCalculationsMap>;
   allowedModules?: Partial<AllowedModulesMap>;
@@ -1820,3 +1770,70 @@ export async function deleteLicensesCloud(keyHashes: string[]): Promise<void> {
 }
 
 export { SUBJECTS_INFO, MAX_MASTER_KEYS_PER_SUBJECT };
+
+// CENTRAL_ADMIN_DEEPLINK_HELPER_V1
+export interface CentralAdminLoadedKey {
+  keyHash: string;
+  keyCode: string;
+  pairId: string;
+  ownerName: string;
+  notes?: string;
+  locked: boolean;
+  adminRevision: number;
+  rawCipherPreview?: string;
+  cipherSnapshot?: unknown;
+  basementOverrides?: unknown;
+  active: boolean;
+  isAdminSignedIn: boolean;
+}
+
+export async function loadCentralLicenseByKeyForAdmin(
+  rawKey: string
+): Promise<CentralAdminLoadedKey | null> {
+  const trimmed = rawKey.trim().toUpperCase();
+  if (!trimmed || !db) return null;
+  const keyHash = await hashLicenseKey(trimmed);
+  if (!keyHash) return null;
+
+  const snap = await getDoc(doc(db, LICENSES_COL, keyHash));
+  if (!snap.exists()) return null;
+  const data = snap.data() as CloudLicenseStateDoc;
+
+  const isAdminSignedIn = Boolean(auth?.currentUser && isSignedInAdmin(auth.currentUser));
+  let ownerName =
+    (data.cipherSnapshot &&
+      typeof data.cipherSnapshot === 'object' &&
+      'studentName' in data.cipherSnapshot &&
+      typeof (data.cipherSnapshot as Record<string, unknown>).studentName === 'string' &&
+      ((data.cipherSnapshot as Record<string, unknown>).studentName as string).trim()) ||
+    '';
+  let notes = '';
+
+  if (isAdminSignedIn) {
+    try {
+      const metaSnap = await getDoc(doc(db, ADMIN_LICENSES_COL, keyHash));
+      if (metaSnap.exists()) {
+        const meta = metaSnap.data() as CloudAdminLicenseMetaDoc;
+        if (meta.ownerName) ownerName = meta.ownerName;
+        if (meta.notes) notes = meta.notes;
+      }
+    } catch {
+      // ignore if meta read skipped
+    }
+  }
+
+  return {
+    keyHash,
+    keyCode: trimmed,
+    pairId: data.pairId || keyHash.slice(0, 12),
+    ownerName: ownerName || `Ключ ${trimmed} (tgu)`,
+    notes,
+    locked: Boolean(data.locked),
+    adminRevision: typeof data.adminRevision === 'number' ? data.adminRevision : 0,
+    rawCipherPreview: data.rawCipherPreview || '',
+    cipherSnapshot: data.cipherSnapshot ?? null,
+    basementOverrides: data.basementOverrides ?? null,
+    active: data.active !== false,
+    isAdminSignedIn,
+  };
+}
