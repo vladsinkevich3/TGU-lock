@@ -32,7 +32,11 @@ export interface FirebaseAppletConfig {
 }
 
 export const ADMIN_EMAIL = 'vladsinkevich3@gmail.com';
-export const ADMIN_EMAILS = ['vladsinkevich3@gmail.com', 'vladautodesk2024@gmail.com'] as const;
+export const ADMIN_EMAILS = [
+  'vladsinkevich3@gmail.com',
+  'vladautodesk2024@gmail.com',
+  'vladantigravity05122026@gmail.com',
+] as const;
 
 let appInstance: FirebaseApp | null = null;
 let dbInstance: Firestore | null = null;
