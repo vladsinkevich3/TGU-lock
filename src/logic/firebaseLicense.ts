@@ -91,6 +91,56 @@ import {
   validateLicenseContacts,
 } from './license';
 
+
+// CENTRAL_STRICT_ACCESS_HELPER_V1
+function hasCentralGranularAccess(
+  data: Record<string, unknown>,
+  scope: string
+): { allowed: boolean; isMasterForApp: boolean } {
+  const targetApp = 'tgu';
+  const masterApps = Array.isArray(data.masterApps) ? (data.masterApps as string[]) : null;
+  const isMasterForApp = masterApps
+    ? masterApps.includes(targetApp)
+    : Boolean(data.isMaster);
+
+  if (isMasterForApp) {
+    return { allowed: true, isMasterForApp: true };
+  }
+
+  const calcs =
+    data.enabledCalculations && typeof data.enabledCalculations === 'object'
+      ? (data.enabledCalculations as Record<string, unknown>)
+      : null;
+  if (calcs) {
+    const wantedCalc = scope === 'basement' ? 'tgu_1' : 'tgu_1';
+    if (wantedCalc in calcs) {
+      return { allowed: Boolean(calcs[wantedCalc]), isMasterForApp: false };
+    }
+    if ('tgu_1' in calcs || 'tgu_1' in calcs) {
+      return {
+        allowed: Boolean(calcs['tgu_1'] || calcs['tgu_1']),
+        isMasterForApp: false,
+      };
+    }
+  }
+
+  const mods =
+    data.allowedModules && typeof data.allowedModules === 'object' && !Array.isArray(data.allowedModules)
+      ? (data.allowedModules as Record<string, unknown>)
+      : null;
+  if (mods) {
+    const wantedMod = scope === 'basement' ? 'calc_5' : 'calc_5';
+    if (wantedMod in mods) {
+      return { allowed: Boolean(mods[wantedMod]), isMasterForApp: false };
+    }
+  }
+
+  return {
+    allowed: data.scope === scope,
+    isMasterForApp: false,
+  };
+}
+
 const LICENSES_COL = 'licenses';
 const ADMIN_LICENSES_COL = 'admin_licenses';
 const FIRESTORE_PAGE_SIZE = 200;
@@ -109,6 +159,9 @@ interface CloudLicenseStateDoc {
   cipherSnapshot?: DecodedCipher | null;
   basementOverrides?: Partial<CalculationOverrides> | null;
   isMaster?: boolean;
+  masterApps?: string[];
+  enabledCalculations?: Record<string, boolean>;
+  allowedModules?: Record<string, boolean>;
   masterApps?: AppId[];
   enabledCalculations?: Partial<EnabledCalculationsMap>;
   allowedModules?: Partial<AllowedModulesMap>;
@@ -232,6 +285,12 @@ export async function activateLicenseWithCloud(
         ),
       ]);
 
+      if (!snap.exists()) {
+        return {
+          success: false,
+          message: 'Ключ не найден в Едином Центре Лицензий. Проверьте правильность ввода.',
+        };
+      }
       if (snap.exists()) {
         const data = snap.data() as CloudLicenseStateDoc;
         const builtInMatch = BUILT_IN_KEYS.find((b) => b.hash === keyHash);
@@ -518,7 +577,12 @@ export async function activateLicenseWithCloud(
       }
     } catch (err) {
       const { isOffline } = isPermissionOrOfflineError(err);
-      const localAttempt = await activateLicenseLocal(scope, trimmed, expectedSubject);
+      const localAttempt = getSavedKeySnapshot(keyHash)
+        ? await activateLicenseLocal(scope, trimmed, expectedSubject)
+        : ({
+            success: false,
+            message: 'Ключ не найден в локальном кеше. Подключитесь к интернету для проверки в Едином Центре.',
+          } as Awaited<ReturnType<typeof activateLicenseLocal>>);
       if (localAttempt.success || localAttempt.wrongSubject || localAttempt.disabled) {
         return localAttempt;
       }
@@ -533,22 +597,11 @@ export async function activateLicenseWithCloud(
     }
   }
 
-  // Если облачной записи нет и ключ старого формата от другого предмета — отклоняем локально
-  if (isBuiltInTeplofizKey && expectedSubject !== 'teplofiz') {
-    return {
-      success: false,
-      wrongSubject: true,
-      subject: 'teplofiz',
-      appId: 'thermophysics',
-      message: formatWrongSubjectMessage('teplofiz', expectedSubject),
-    };
-  }
-  if (inferredPrefixSubject && inferredPrefixSubject !== expectedSubject) {
-    const localAttempt = await activateLicenseLocal(scope, trimmed, expectedSubject);
-    return localAttempt;
-  }
-
-  return activateLicenseLocal(scope, trimmed, expectedSubject);
+  // STRICT_CENTRAL_MISS_RETURN: строгая проверка только через Единый Центр
+  return {
+    success: false,
+    message: 'Ключ не найден в Едином Центре Лицензий. Проверьте правильность ключа или подключение к интернету.',
+  };
 }
 
 // Дебаунс-таймеры для тюнинга разрешённых параметров
@@ -663,6 +716,10 @@ export function subscribeToActiveLicenseCloud(
     ref,
     (snap) => {
       if (!snap.exists()) {
+        if (!snap.metadata?.fromCache) {
+          clearAllLicenses(expectedSubject);
+          callbacks.onRevoked();
+        }
         return;
       }
       const data = snap.data() as CloudLicenseStateDoc;
