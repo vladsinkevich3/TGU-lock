@@ -401,7 +401,7 @@ export interface BuiltInKeyDef {
   ownerName: string;
 }
 
-export const BUILT_IN_KEYS: BuiltInKeyDef[] = [] /* очищено: строгая проверка через Единый Центр (tgu) */ /* очищено: строгая проверка через Единый Центр (tgu) */ /* очищено: строгая проверка через Единый Центр (tgu) */;
+export const BUILT_IN_KEYS: BuiltInKeyDef[] = [] /* очищено: строгая проверка через Единый Центр (tgu) */ /* очищено: строгая проверка через Единый Центр (tgu) */ /* очищено: строгая проверка через Единый Центр (tgu) */ /* очищено: строгая проверка через Единый Центр (tgu) */;
 
 const STORAGE_KEYS: Record<LicenseScope, string> = {
   cipher: 'teplofiz_lic_cipher_v1',
