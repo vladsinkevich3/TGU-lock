@@ -35,8 +35,10 @@ import {
 import type { DecodedCipher, CalculationOverrides } from './decodeCipher';
 import {
   ALL_CALCULATION_KEYS,
+  ALL_MODULE_IDS,
   APP_DEFINITIONS,
   APP_LIST,
+  AllowedModulesMap,
   AppId,
   BUILT_IN_KEYS,
   CALCULATION_DEFINITIONS,
@@ -60,6 +62,7 @@ import {
   clearLicense,
   clearSavedKeySnapshot,
   dispatchLicenseChangeEvent,
+  enabledCalculationsToAllowedModules,
   formatCalculationsSummary,
   formatWrongSubjectMessage,
   generateLicenseKey,
@@ -78,6 +81,7 @@ import {
   isValidLicenseSubject,
   lockCalculation,
   mapScopeToCalculationKey,
+  normalizeAllowedModules,
   normalizeEnabledCalculations,
   normalizeMasterApps,
   saveActiveLicenseSession,
@@ -107,6 +111,7 @@ interface CloudLicenseStateDoc {
   isMaster?: boolean;
   masterApps?: AppId[];
   enabledCalculations?: Partial<EnabledCalculationsMap>;
+  allowedModules?: Partial<AllowedModulesMap>;
   adminRevision: number;
   createdBy: string;
   createdAt?: Timestamp | null;
@@ -129,6 +134,7 @@ interface CloudAdminLicenseMetaDoc {
   isMaster?: boolean;
   masterApps?: AppId[];
   enabledCalculations?: Partial<EnabledCalculationsMap>;
+  allowedModules?: Partial<AllowedModulesMap>;
   createdBy: string;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
@@ -148,6 +154,14 @@ function areCalcMapsEqual(
 ): boolean {
   if (!a || !b) return a === b;
   return ALL_CALCULATION_KEYS.every((k) => Boolean(a[k]) === Boolean(b[k]));
+}
+
+function areAllowedModulesEqual(
+  a?: AllowedModulesMap | null,
+  b?: AllowedModulesMap | null
+): boolean {
+  if (!a || !b) return a === b;
+  return ALL_MODULE_IDS.every((m) => Boolean(a[m]) === Boolean(b[m]));
 }
 
 function areAppArraysEqual(a?: readonly AppId[] | null, b?: readonly AppId[] | null): boolean {
@@ -236,13 +250,16 @@ export async function activateLicenseWithCloud(
         }
 
         const hasExplicitGranularCalcs = Boolean(
-          data.enabledCalculations &&
+          (data.enabledCalculations &&
             typeof data.enabledCalculations === 'object' &&
-            ALL_CALCULATION_KEYS.some((k) => k in data.enabledCalculations!)
+            ALL_CALCULATION_KEYS.some((k) => k in data.enabledCalculations!)) ||
+            (data.allowedModules &&
+              typeof data.allowedModules === 'object' &&
+              ALL_MODULE_IDS.some((m) => m in data.allowedModules!))
         );
         const hasExplicitMasterApps = Array.isArray(data.masterApps);
 
-        // Обратная совместимость для старых документов без enabledCalculations / masterApps
+        // Обратная совместимость для старых документов без enabledCalculations / allowedModules / masterApps
         if (!hasExplicitGranularCalcs && !hasExplicitMasterApps) {
           if (legacySubject && legacySubject !== expectedSubject) {
             return {
@@ -264,12 +281,17 @@ export async function activateLicenseWithCloud(
           }
         }
 
-        const enabledCalculations = normalizeEnabledCalculations(data.enabledCalculations, {
-          subject: legacySubject,
-          scope: data.scope,
-          keyCode: trimmed,
-          pairId: data.pairId,
-        });
+        const enabledCalculations = normalizeEnabledCalculations(
+          data.enabledCalculations,
+          {
+            subject: legacySubject,
+            scope: data.scope,
+            keyCode: trimmed,
+            pairId: data.pairId,
+          },
+          data.allowedModules
+        );
+        const allowedModules = normalizeAllowedModules(data.allowedModules, enabledCalculations);
         const masterApps = normalizeMasterApps(
           data.masterApps,
           data.isMaster,
@@ -348,6 +370,7 @@ export async function activateLicenseWithCloud(
               isMaster: true,
               masterApps,
               enabledCalculations,
+              allowedModules,
               subject: expectedSubject,
               appId: expectedAppId,
             });
@@ -364,6 +387,7 @@ export async function activateLicenseWithCloud(
             isMaster: true,
             masterApps,
             enabledCalculations,
+            allowedModules,
             adminRevision: data.adminRevision ?? 0,
             message: `Мастер-лицензия активирована для «${APP_DEFINITIONS[expectedAppId].label}»! Открыт полный доступ без ограничений и фиксации.`,
           };
@@ -381,6 +405,7 @@ export async function activateLicenseWithCloud(
               isMaster: false,
               masterApps,
               enabledCalculations,
+              allowedModules,
               subject: expectedSubject,
               appId: expectedAppId,
             });
@@ -403,6 +428,7 @@ export async function activateLicenseWithCloud(
             isMaster: false,
             masterApps,
             enabledCalculations,
+            allowedModules,
             adminRevision: data.adminRevision ?? 0,
             cipherSnapshot: effectiveScope === 'cipher' ? (cloudSnap as DecodedCipher) : undefined,
             basementOverrides:
@@ -445,6 +471,7 @@ export async function activateLicenseWithCloud(
             isMaster: false,
             masterApps,
             enabledCalculations,
+            allowedModules,
             adminRevision: data.adminRevision ?? 0,
             cipherSnapshot:
               effectiveScope === 'cipher' ? (localVault.snapshot as DecodedCipher) : undefined,
@@ -479,6 +506,7 @@ export async function activateLicenseWithCloud(
           isMaster: false,
           masterApps,
           enabledCalculations,
+          allowedModules,
           adminRevision: data.adminRevision ?? 0,
           cipherSnapshot: effectiveScope === 'cipher' ? (cloudSnap as DecodedCipher | null) : undefined,
           basementOverrides:
@@ -626,6 +654,7 @@ export function subscribeToActiveLicenseCloud(
   let lastLockedState: boolean | null = null;
   let lastMasterState: boolean | null = Boolean(initSession?.isMaster);
   let lastCalcs: EnabledCalculationsMap | null = initSession?.enabledCalculations ?? null;
+  let lastAllowedModules: AllowedModulesMap | null = initSession?.allowedModules ?? null;
   let lastMasterApps: AppId[] | null = initSession?.masterApps ?? null;
   let isFirstSnapshot = true;
 
@@ -641,8 +670,10 @@ export function subscribeToActiveLicenseCloud(
         ? data.subject
         : inferSubjectFromPairId(data.pairId);
       const hasExplicitCalcs = Boolean(
-        data.enabledCalculations &&
-          ALL_CALCULATION_KEYS.some((k) => k in data.enabledCalculations!)
+        (data.enabledCalculations &&
+          ALL_CALCULATION_KEYS.some((k) => k in data.enabledCalculations!)) ||
+          (data.allowedModules &&
+            ALL_MODULE_IDS.some((m) => m in data.allowedModules!))
       );
       const hasExplicitMasters = Array.isArray(data.masterApps);
 
@@ -652,11 +683,16 @@ export function subscribeToActiveLicenseCloud(
         return;
       }
 
-      const enabledCalculations = normalizeEnabledCalculations(data.enabledCalculations, {
-        subject: legacySubj,
-        scope: data.scope,
-        pairId: data.pairId,
-      });
+      const enabledCalculations = normalizeEnabledCalculations(
+        data.enabledCalculations,
+        {
+          subject: legacySubj,
+          scope: data.scope,
+          pairId: data.pairId,
+        },
+        data.allowedModules
+      );
+      const allowedModules = normalizeAllowedModules(data.allowedModules, enabledCalculations);
       const masterApps = normalizeMasterApps(data.masterApps, data.isMaster, legacySubj);
       const incomingMasterForApp = masterApps.includes(expectedAppId);
       const hasAppAccess =
@@ -681,6 +717,7 @@ export function subscribeToActiveLicenseCloud(
       const masterChanged = lastMasterState !== null && incomingMasterForApp !== lastMasterState;
       const calcsChanged =
         !areCalcMapsEqual(lastCalcs, enabledCalculations) ||
+        !areAllowedModulesEqual(lastAllowedModules, allowedModules) ||
         !areAppArraysEqual(lastMasterApps, masterApps);
 
       const shouldApply =
@@ -698,6 +735,7 @@ export function subscribeToActiveLicenseCloud(
       lastLockedState = data.locked;
       lastMasterState = incomingMasterForApp;
       lastCalcs = enabledCalculations;
+      lastAllowedModules = allowedModules;
       lastMasterApps = masterApps;
 
       if (shouldApply) {
@@ -720,6 +758,7 @@ export function subscribeToActiveLicenseCloud(
               isMaster: incomingMasterForApp,
               masterApps,
               enabledCalculations,
+              allowedModules,
               subject: expectedSubject,
               appId: expectedAppId,
             });
@@ -753,6 +792,7 @@ export function subscribeToActiveLicenseCloud(
             isMaster: incomingMasterForApp,
             masterApps,
             enabledCalculations,
+            allowedModules,
             adminRevision: incomingRev,
             rawCipherPreview: data.rawCipherPreview,
             cipherSnapshot: data.cipherSnapshot ?? null,
@@ -807,12 +847,18 @@ function mergeAdminAndStateDocs(
       : builtIn?.subject ?? inferSubjectFromKeyCode(keyCode) ?? inferSubjectFromPairId(pairId);
 
     const rawCalcs = state?.enabledCalculations ?? meta?.enabledCalculations;
-    const enabledCalculations = normalizeEnabledCalculations(rawCalcs, {
-      subject: legacySubject,
-      scope,
-      keyCode,
-      pairId,
-    });
+    const rawAllowedModules = state?.allowedModules ?? meta?.allowedModules;
+    const enabledCalculations = normalizeEnabledCalculations(
+      rawCalcs,
+      {
+        subject: legacySubject,
+        scope,
+        keyCode,
+        pairId,
+      },
+      rawAllowedModules
+    );
+    const allowedModules = normalizeAllowedModules(rawAllowedModules, enabledCalculations);
 
     const rawMasterApps =
       state?.masterApps && state.masterApps.length >= 0 && Array.isArray(state.masterApps)
@@ -855,6 +901,7 @@ function mergeAdminAndStateDocs(
       isMaster: masterApps.length > 0,
       masterApps,
       enabledCalculations,
+      allowedModules,
       adminRevision: state?.adminRevision ?? 0,
       createdAt: tsToIso(meta?.createdAt ?? state?.createdAt),
       updatedAt: tsToIso(state?.updatedAt ?? meta?.updatedAt),
@@ -1026,6 +1073,7 @@ export async function createUnifiedLicenseCloud(
   pairId: string;
   subject: LicenseSubject;
   enabledCalculations: EnabledCalculationsMap;
+  allowedModules: AllowedModulesMap;
   masterApps: AppId[];
 }> {
   const uid = requireCloudAdminUid();
@@ -1043,7 +1091,12 @@ export async function createUnifiedLicenseCloud(
     throw new Error(contactsCheck.error || 'Проверьте формат контактов.');
   }
 
-  const enabledCalculations = normalizeEnabledCalculations(params.enabledCalculations);
+  const enabledCalculations = normalizeEnabledCalculations(
+    params.enabledCalculations,
+    undefined,
+    params.allowedModules
+  );
+  const allowedModules = enabledCalculationsToAllowedModules(enabledCalculations);
   const masterApps = normalizeMasterApps(params.masterApps);
   const pairId = generateUnifiedPairId();
 
@@ -1072,6 +1125,7 @@ export async function createUnifiedLicenseCloud(
     isMaster: masterApps.length > 0,
     masterApps,
     enabledCalculations,
+    allowedModules,
     createdBy: uid,
     createdAt: now,
     updatedAt: now,
@@ -1092,6 +1146,7 @@ export async function createUnifiedLicenseCloud(
     isMaster: masterApps.length > 0,
     masterApps,
     enabledCalculations,
+    allowedModules,
     adminRevision: 0,
     createdBy: uid,
     createdAt: now,
@@ -1114,6 +1169,7 @@ export async function createUnifiedLicenseCloud(
     pairId,
     subject,
     enabledCalculations,
+    allowedModules,
     masterApps,
   };
 }
@@ -1159,6 +1215,7 @@ export async function createLicensePairCloud(
       keyCode: item.code,
       pairId,
     });
+    const allowedModules = enabledCalculationsToAllowedModules(enabledCalculations);
     const metaPayload: Record<string, unknown> = {
       keyHash: item.hash,
       keyCode: item.code,
@@ -1171,6 +1228,7 @@ export async function createLicensePairCloud(
       isMaster: false,
       masterApps: [],
       enabledCalculations,
+      allowedModules,
       createdBy: uid,
       createdAt: now,
       updatedAt: now,
@@ -1189,6 +1247,7 @@ export async function createLicensePairCloud(
       isMaster: false,
       masterApps: [],
       enabledCalculations,
+      allowedModules,
       adminRevision: 0,
       createdBy: uid,
       createdAt: now,
@@ -1236,6 +1295,7 @@ export async function seedBuiltInLicensesCloud(): Promise<number> {
       keyCode: b.code,
       pairId: b.pairId,
     });
+    const allowedModules = enabledCalculationsToAllowedModules(enabledCalculations);
     batch.set(doc(database, ADMIN_LICENSES_COL, b.hash), {
       keyHash: b.hash,
       keyCode: b.code,
@@ -1248,6 +1308,7 @@ export async function seedBuiltInLicensesCloud(): Promise<number> {
       isMaster: false,
       masterApps: [],
       enabledCalculations,
+      allowedModules,
       createdBy: uid,
       createdAt: now,
       updatedAt: now,
@@ -1264,6 +1325,7 @@ export async function seedBuiltInLicensesCloud(): Promise<number> {
       isMaster: false,
       masterApps: [],
       enabledCalculations,
+      allowedModules,
       adminRevision: 0,
       createdBy: uid,
       createdAt: now,
@@ -1345,6 +1407,7 @@ export async function updateLicensePermissionsAndContactsCloud(
     phone?: string;
     notes?: string;
     enabledCalculations: EnabledCalculationsMap;
+    allowedModules?: Partial<AllowedModulesMap>;
   }
 ): Promise<void> {
   requireCloudAdminUid();
@@ -1360,7 +1423,12 @@ export async function updateLicensePermissionsAndContactsCloud(
     throw new Error(contactsCheck.error || 'Некорректный формат контактов.');
   }
   const cleanNotes = (params.notes ?? '').trim().slice(0, 300);
-  const enabledCalculations = normalizeEnabledCalculations(params.enabledCalculations);
+  const enabledCalculations = normalizeEnabledCalculations(
+    params.enabledCalculations,
+    undefined,
+    params.allowedModules
+  );
+  const allowedModules = enabledCalculationsToAllowedModules(enabledCalculations);
   const now = serverTimestamp();
 
   const batch = writeBatch(db);
@@ -1370,10 +1438,12 @@ export async function updateLicensePermissionsAndContactsCloud(
     phone: contactsCheck.phone,
     notes: cleanNotes,
     enabledCalculations,
+    allowedModules,
     updatedAt: now,
   });
   batch.update(doc(db, LICENSES_COL, keyHash), {
     enabledCalculations,
+    allowedModules,
     adminRevision: increment(1),
     updatedAt: now,
   });
@@ -1387,24 +1457,32 @@ export async function updateLicensePermissionsAndContactsCloud(
 }
 
 /**
- * Быстрое обновление только прав на 5 расчётов (enabledCalculations) для ключа.
+ * Быстрое обновление прав на 5 расчётов (enabledCalculations + allowedModules) для ключа.
  */
 export async function updateLicenseCalculationsCloud(
   keyHash: string,
-  enabledCalculations: EnabledCalculationsMap
+  enabledCalculations: EnabledCalculationsMap,
+  rawAllowedModules?: Partial<AllowedModulesMap>
 ): Promise<void> {
   requireCloudAdminUid();
   if (!db) return;
 
-  const normalized = normalizeEnabledCalculations(enabledCalculations);
+  const normalized = normalizeEnabledCalculations(
+    enabledCalculations,
+    undefined,
+    rawAllowedModules
+  );
+  const allowedModules = enabledCalculationsToAllowedModules(normalized);
   const now = serverTimestamp();
   const batch = writeBatch(db);
   batch.update(doc(db, ADMIN_LICENSES_COL, keyHash), {
     enabledCalculations: normalized,
+    allowedModules,
     updatedAt: now,
   });
   batch.update(doc(db, LICENSES_COL, keyHash), {
     enabledCalculations: normalized,
+    allowedModules,
     adminRevision: increment(1),
     updatedAt: now,
   });
@@ -1496,6 +1574,9 @@ export async function setMasterKeysForAppCloud(
         isMaster: true,
         masterApps: matchUpdate.nextMasterApps,
         enabledCalculations: matchUpdate.record.enabledCalculations,
+        allowedModules:
+          matchUpdate.record.allowedModules ??
+          enabledCalculationsToAllowedModules(matchUpdate.record.enabledCalculations),
         subject,
         appId,
       });
@@ -1506,6 +1587,9 @@ export async function setMasterKeysForAppCloud(
         isMaster: false,
         masterApps: matchUpdate.nextMasterApps,
         enabledCalculations: matchUpdate.record.enabledCalculations,
+        allowedModules:
+          matchUpdate.record.allowedModules ??
+          enabledCalculationsToAllowedModules(matchUpdate.record.enabledCalculations),
         subject,
         appId,
       });

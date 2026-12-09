@@ -71,6 +71,18 @@ service cloud.firestore {
         && (!('tgu_1' in calcs) || calcs.tgu_1 is bool);
     }
 
+    function isValidAllowedModules(mods) {
+      return mods is map
+        && mods.keys().hasOnly([
+          'calc_1', 'calc_2', 'calc_3', 'calc_4', 'calc_5'
+        ])
+        && (!('calc_1' in mods) || mods.calc_1 is bool)
+        && (!('calc_2' in mods) || mods.calc_2 is bool)
+        && (!('calc_3' in mods) || mods.calc_3 is bool)
+        && (!('calc_4' in mods) || mods.calc_4 is bool)
+        && (!('calc_5' in mods) || mods.calc_5 is bool);
+    }
+
     function isValidRequestedCalculationsList(calcs) {
       return calcs is list
         && calcs.size() <= 5
@@ -184,7 +196,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'keyHash', 'keyCode', 'ownerName', 'telegram', 'phone',
           'scope', 'subject', 'pairId', 'active', 'notes', 'isBuiltIn',
-          'archived', 'isMaster', 'masterApps', 'enabledCalculations',
+          'archived', 'isMaster', 'masterApps', 'enabledCalculations', 'allowedModules',
           'createdBy', 'createdAt', 'updatedAt'
         ])
         && data.keyHash == keyHash
@@ -203,6 +215,7 @@ service cloud.firestore {
         && (!('isMaster' in data) || data.isMaster is bool)
         && (!('masterApps' in data) || isValidMasterAppsList(data.masterApps))
         && (!('enabledCalculations' in data) || isValidEnabledCalculations(data.enabledCalculations))
+        && (!('allowedModules' in data) || isValidAllowedModules(data.allowedModules))
         && isValidId(data.createdBy)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -217,7 +230,7 @@ service cloud.firestore {
           'keyHash', 'scope', 'subject', 'pairId', 'active', 'activated',
           'activatedAt', 'locked', 'lockedAt', 'rawCipherPreview',
           'cipherSnapshot', 'basementOverrides', 'isMaster', 'masterApps',
-          'enabledCalculations', 'adminRevision', 'createdBy', 'createdAt', 'updatedAt'
+          'enabledCalculations', 'allowedModules', 'adminRevision', 'createdBy', 'createdAt', 'updatedAt'
         ])
         && data.keyHash == keyHash
         && isValidKeyHash(data.keyHash)
@@ -235,6 +248,7 @@ service cloud.firestore {
         && (!('isMaster' in data) || data.isMaster is bool)
         && (!('masterApps' in data) || isValidMasterAppsList(data.masterApps))
         && (!('enabledCalculations' in data) || isValidEnabledCalculations(data.enabledCalculations))
+        && (!('allowedModules' in data) || isValidAllowedModules(data.allowedModules))
         && data.adminRevision is number && data.adminRevision >= 0
         && isValidId(data.createdBy)
         && data.createdAt is timestamp
@@ -425,7 +439,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'ownerName', 'telegram', 'phone', 'active', 'notes', 'archived',
-          'isMaster', 'masterApps', 'enabledCalculations', 'subject', 'updatedAt'
+          'isMaster', 'masterApps', 'enabledCalculations', 'allowedModules', 'subject', 'updatedAt'
         ])
         && isAdmin();
       allow delete: if isVerifiedUser() && isValidKeyHash(keyHash) && isAdmin();
@@ -450,7 +464,7 @@ service cloud.firestore {
           (isVerifiedUser() && isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
             'active', 'activated', 'activatedAt', 'locked', 'lockedAt',
             'rawCipherPreview', 'cipherSnapshot', 'basementOverrides',
-            'isMaster', 'masterApps', 'enabledCalculations', 'subject',
+            'isMaster', 'masterApps', 'enabledCalculations', 'allowedModules', 'subject',
             'adminRevision', 'updatedAt'
           ]))
           || isActivateAction()

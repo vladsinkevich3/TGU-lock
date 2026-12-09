@@ -23,7 +23,11 @@ export type CalculationKey =
   | 'ecology_2'
   | 'tgu_1';
 
+/** Унифицированные идентификаторы 5 модулей across 3 apps (calc_1..calc_5) */
+export type ModuleId = 'calc_1' | 'calc_2' | 'calc_3' | 'calc_4' | 'calc_5';
+
 export type EnabledCalculationsMap = Record<CalculationKey, boolean>;
+export type AllowedModulesMap = Record<ModuleId, boolean>;
 
 export type LicensePresetId = 'thermophysics' | 'ecology' | 'tgu' | 'all' | 'custom';
 
@@ -38,6 +42,32 @@ export const ALL_CALCULATION_KEYS: readonly CalculationKey[] = [
   'ecology_2',
   'tgu_1',
 ] as const;
+
+export const ALL_MODULE_IDS: readonly ModuleId[] = [
+  'calc_1',
+  'calc_2',
+  'calc_3',
+  'calc_4',
+  'calc_5',
+] as const;
+
+export const MODULE_TO_CALCULATION_KEY: Record<ModuleId, CalculationKey> = {
+  calc_1: 'thermophysics_1',
+  calc_2: 'thermophysics_2',
+  calc_3: 'ecology_1',
+  calc_4: 'ecology_2',
+  calc_5: 'tgu_1',
+};
+
+export const CALCULATION_TO_MODULE_ID: Record<CalculationKey, ModuleId> = {
+  thermophysics_1: 'calc_1',
+  thermophysics_2: 'calc_2',
+  ecology_1: 'calc_3',
+  ecology_2: 'calc_4',
+  tgu_1: 'calc_5',
+};
+
+export const CURRENT_APP_MODULE_IDS: readonly ModuleId[] = ['calc_5'] as const;
 
 export interface AppDefinition {
   id: AppId;
@@ -208,6 +238,78 @@ export function detectPresetFromCalculations(calcs: EnabledCalculationsMap): Lic
   return 'custom';
 }
 
+export function emptyAllowedModules(): AllowedModulesMap {
+  return {
+    calc_1: false,
+    calc_2: false,
+    calc_3: false,
+    calc_4: false,
+    calc_5: false,
+  };
+}
+
+export function isValidModuleId(val: unknown): val is ModuleId {
+  return (
+    val === 'calc_1' ||
+    val === 'calc_2' ||
+    val === 'calc_3' ||
+    val === 'calc_4' ||
+    val === 'calc_5'
+  );
+}
+
+export function enabledCalculationsToAllowedModules(
+  calcs: EnabledCalculationsMap
+): AllowedModulesMap {
+  return {
+    calc_1: Boolean(calcs.thermophysics_1),
+    calc_2: Boolean(calcs.thermophysics_2),
+    calc_3: Boolean(calcs.ecology_1),
+    calc_4: Boolean(calcs.ecology_2),
+    calc_5: Boolean(calcs.tgu_1),
+  };
+}
+
+export function allowedModulesToEnabledCalculations(
+  mods: Partial<Record<ModuleId | CalculationKey, unknown>>
+): EnabledCalculationsMap {
+  const out = emptyEnabledCalculations();
+  for (const modId of ALL_MODULE_IDS) {
+    const calcKey = MODULE_TO_CALCULATION_KEY[modId];
+    if (modId in mods) {
+      out[calcKey] = mods[modId] === true;
+    } else if (calcKey in mods) {
+      out[calcKey] = mods[calcKey] === true;
+    }
+  }
+  return out;
+}
+
+export function normalizeAllowedModules(
+  rawAllowedModules: unknown,
+  fallbackCalcs?: EnabledCalculationsMap
+): AllowedModulesMap {
+  if (rawAllowedModules && typeof rawAllowedModules === 'object' && !Array.isArray(rawAllowedModules)) {
+    const obj = rawAllowedModules as Record<string, unknown>;
+    const hasKnownMod = ALL_MODULE_IDS.some((m) => m in obj);
+    if (hasKnownMod) {
+      const out = emptyAllowedModules();
+      for (const m of ALL_MODULE_IDS) {
+        out[m] = obj[m] === true;
+      }
+      return out;
+    }
+    const hasCalcKeys = ALL_CALCULATION_KEYS.some((k) => k in obj);
+    if (hasCalcKeys) {
+      return enabledCalculationsToAllowedModules(allowedModulesToEnabledCalculations(obj));
+    }
+  }
+  if (fallbackCalcs) {
+    return enabledCalculationsToAllowedModules(fallbackCalcs);
+  }
+  return emptyAllowedModules();
+}
+
 export function isValidAppId(val: unknown): val is AppId {
   return val === 'thermophysics' || val === 'ecology' || val === 'tgu';
 }
@@ -289,7 +391,8 @@ export function normalizeEnabledCalculations(
     scope?: LicenseScope | null;
     keyCode?: string | null;
     pairId?: string | null;
-  }
+  },
+  rawAllowedModules?: unknown
 ): EnabledCalculationsMap {
   if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
     const obj = raw as Record<string, unknown>;
@@ -301,11 +404,23 @@ export function normalizeEnabledCalculations(
       }
       return out;
     }
+    const hasKnownMod = ALL_MODULE_IDS.some((m) => m in obj);
+    if (hasKnownMod) {
+      return allowedModulesToEnabledCalculations(obj as Partial<Record<ModuleId, unknown>>);
+    }
   }
   if (Array.isArray(raw)) {
     const valid = raw.filter(isValidCalculationKey);
     if (valid.length > 0) {
       return createEnabledCalculations(valid);
+    }
+  }
+  if (rawAllowedModules && typeof rawAllowedModules === 'object' && !Array.isArray(rawAllowedModules)) {
+    const obj = rawAllowedModules as Record<string, unknown>;
+    if (ALL_MODULE_IDS.some((m) => m in obj) || ALL_CALCULATION_KEYS.some((k) => k in obj)) {
+      return allowedModulesToEnabledCalculations(
+        obj as Partial<Record<ModuleId | CalculationKey, unknown>>
+      );
     }
   }
   if (legacyFallback) {

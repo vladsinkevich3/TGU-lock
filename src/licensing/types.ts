@@ -6,6 +6,7 @@
 
 import type { DecodedCipher, CalculationOverrides } from '../logic/decodeCipher';
 import type {
+  AllowedModulesMap,
   AppId,
   CalculationKey,
   EnabledCalculationsMap,
@@ -25,6 +26,7 @@ export interface ActiveLicenseSession {
   isMaster?: boolean;
   masterApps?: AppId[];
   enabledCalculations?: EnabledCalculationsMap;
+  allowedModules?: AllowedModulesMap;
 }
 
 export interface ManagedLicenseRecord {
@@ -52,6 +54,8 @@ export interface ManagedLicenseRecord {
   masterApps: AppId[];
   /** Гранулярные права на 5 расчётов */
   enabledCalculations: EnabledCalculationsMap;
+  /** Унифицированное представление прав на 5 модулей (calc_1..calc_5) */
+  allowedModules?: AllowedModulesMap;
   adminRevision: number;
   createdAt?: string | null;
   updatedAt?: string | null;
@@ -70,6 +74,7 @@ export interface ActivationResult {
   isMaster?: boolean;
   masterApps?: AppId[];
   enabledCalculations?: EnabledCalculationsMap;
+  allowedModules?: AllowedModulesMap;
   cipherSnapshot?: DecodedCipher | null;
   basementOverrides?: Partial<CalculationOverrides> | null;
   isCloud?: boolean;
@@ -87,6 +92,7 @@ export interface RemoteLicenseUpdatePayload {
   isMaster?: boolean;
   masterApps: AppId[];
   enabledCalculations: EnabledCalculationsMap;
+  allowedModules?: AllowedModulesMap;
   adminRevision: number;
   rawCipherPreview?: string;
   cipherSnapshot?: DecodedCipher | null;

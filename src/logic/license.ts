@@ -12,24 +12,33 @@
 import type { DecodedCipher, CalculationOverrides } from './decodeCipher';
 import {
   ALL_CALCULATION_KEYS,
+  ALL_MODULE_IDS,
   APP_DEFINITIONS,
   APP_LIST,
+  AllowedModulesMap,
   AppId,
   AppLicensingConfig,
   CALCULATION_DEFINITIONS,
-  CalculationKey,
+  CALCULATION_TO_MODULE_ID,
   CURRENT_APP_CONFIG,
   CURRENT_APP_ID,
+  CURRENT_APP_MODULE_IDS,
+  CalculationKey,
   EnabledCalculationsMap,
   LicensePresetId,
   LicenseScope,
   LicenseSubject,
   MAX_MASTER_KEYS_PER_APP,
+  MODULE_TO_CALCULATION_KEY,
+  ModuleId,
+  allowedModulesToEnabledCalculations,
   appIdToLegacySubject,
   buildAppLicensingConfig,
   createEnabledCalculations,
   detectPresetFromCalculations,
+  emptyAllowedModules,
   emptyEnabledCalculations,
+  enabledCalculationsToAllowedModules,
   formatCalculationsSummary,
   getAppsCoveredByLicense,
   getEnabledCalculationList,
@@ -39,7 +48,9 @@ import {
   isMasterForApp,
   isValidAppId,
   isValidCalculationKey,
+  isValidModuleId,
   mapScopeToCalculationKey,
+  normalizeAllowedModules,
   normalizeEnabledCalculations,
   normalizeMasterApps,
   subjectToAppId,
@@ -64,6 +75,7 @@ import type {
 export type {
   ActiveLicenseSession,
   ActivationResult,
+  AllowedModulesMap,
   AppId,
   AppLicensingConfig,
   CalculationKey,
@@ -74,23 +86,31 @@ export type {
   LicenseScope,
   LicenseSubject,
   ManagedLicenseRecord,
+  ModuleId,
   PaginatedLoadState,
   RemoteLicenseUpdatePayload,
 };
 
 export {
   ALL_CALCULATION_KEYS,
+  ALL_MODULE_IDS,
   APP_DEFINITIONS,
   APP_LIST,
   CALCULATION_DEFINITIONS,
+  CALCULATION_TO_MODULE_ID,
   CURRENT_APP_CONFIG,
   CURRENT_APP_ID,
+  CURRENT_APP_MODULE_IDS,
   MAX_MASTER_KEYS_PER_APP,
+  MODULE_TO_CALCULATION_KEY,
+  allowedModulesToEnabledCalculations,
   appIdToLegacySubject,
   buildAppLicensingConfig,
   createEnabledCalculations,
   detectPresetFromCalculations,
+  emptyAllowedModules,
   emptyEnabledCalculations,
+  enabledCalculationsToAllowedModules,
   formatCalculationsSummary,
   getAppsCoveredByLicense,
   getEnabledCalculationList,
@@ -102,7 +122,9 @@ export {
   isMasterForApp,
   isValidAppId,
   isValidCalculationKey,
+  isValidModuleId,
   mapScopeToCalculationKey,
+  normalizeAllowedModules,
   normalizeEnabledCalculations,
   normalizeLicensePhone,
   normalizeLicenseTelegram,
@@ -784,6 +806,7 @@ export function getAllLocalManagedLicenses(): ManagedLicenseRecord[] {
       isMaster: masterApps.includes(bAppId) || masterApps.length > 0,
       masterApps,
       enabledCalculations,
+      allowedModules: enabledCalculationsToAllowedModules(enabledCalculations),
       adminRevision: 0,
       source: 'local',
     });
@@ -794,12 +817,16 @@ export function getAllLocalManagedLicenses(): ManagedLicenseRecord[] {
     const legacySubject = isValidLicenseSubject(rec.subject)
       ? rec.subject
       : inferSubjectFromKeyCode(rec.keyCode) ?? inferSubjectFromPairId(rec.pairId);
-    const enabledCalculations = normalizeEnabledCalculations(rec.enabledCalculations, {
-      subject: legacySubject,
-      scope: rec.scope,
-      keyCode: rec.keyCode,
-      pairId: rec.pairId,
-    });
+    const enabledCalculations = normalizeEnabledCalculations(
+      rec.enabledCalculations,
+      {
+        subject: legacySubject,
+        scope: rec.scope,
+        keyCode: rec.keyCode,
+        pairId: rec.pairId,
+      },
+      rec.allowedModules
+    );
 
     const masterAppsFromMap = APP_LIST.filter((appId) =>
       masterMapByApp[appId].includes(rec.keyHash)
@@ -827,6 +854,7 @@ export function getAllLocalManagedLicenses(): ManagedLicenseRecord[] {
       masterApps,
       isMaster: masterApps.length > 0,
       enabledCalculations,
+      allowedModules: normalizeAllowedModules(rec.allowedModules, enabledCalculations),
       locked: rec.locked || Boolean(snap?.locked && rec.adminRevision === 0),
       cipherSnapshot:
         rec.scope === 'cipher'
@@ -851,6 +879,7 @@ export interface CreateUnifiedLicenseParams {
   phone?: string;
   notes?: string;
   enabledCalculations: EnabledCalculationsMap;
+  allowedModules?: AllowedModulesMap;
   masterApps?: AppId[];
 }
 
@@ -870,7 +899,12 @@ export async function createUnifiedLicenseLocal(
     throw new Error(contactsCheck.error || 'Некорректный формат контактов.');
   }
 
-  const enabledCalculations = normalizeEnabledCalculations(params.enabledCalculations);
+  const enabledCalculations = normalizeEnabledCalculations(
+    params.enabledCalculations,
+    undefined,
+    params.allowedModules
+  );
+  const allowedModules = enabledCalculationsToAllowedModules(enabledCalculations);
   const masterApps = normalizeMasterApps(params.masterApps);
   const keyCode = generateUnifiedLicenseKey();
   const keyHash = await hashLicenseKey(keyCode);
@@ -901,6 +935,7 @@ export async function createUnifiedLicenseLocal(
     isMaster: masterApps.length > 0,
     masterApps,
     enabledCalculations,
+    allowedModules,
     adminRevision: 0,
     createdAt: now,
     updatedAt: now,
@@ -968,6 +1003,7 @@ export async function createLocalLicensePair(
     isMaster: false,
     masterApps: [],
     enabledCalculations: cipherEnabled,
+    allowedModules: enabledCalculationsToAllowedModules(cipherEnabled),
     adminRevision: 0,
     createdAt: now,
     updatedAt: now,
@@ -1013,6 +1049,7 @@ export async function createLocalLicensePair(
     isMaster: false,
     masterApps: [],
     enabledCalculations: basementEnabled,
+    allowedModules: enabledCalculationsToAllowedModules(basementEnabled),
     adminRevision: 0,
     createdAt: now,
     updatedAt: now,
@@ -1061,6 +1098,9 @@ function syncActiveBrowserSessionsForRecord(record: ManagedLicenseRecord, now: s
             isMaster: isMasterHere,
             masterApps: record.masterApps,
             enabledCalculations: record.enabledCalculations,
+            allowedModules:
+              record.allowedModules ??
+              enabledCalculationsToAllowedModules(record.enabledCalculations),
             adminRevision: record.adminRevision,
           })
         );
@@ -1091,12 +1131,17 @@ export function upsertLocalAdminLicense(record: ManagedLicenseRecord): void {
   const legacySubj = isValidLicenseSubject(record.subject)
     ? record.subject
     : inferSubjectFromKeyCode(record.keyCode) ?? inferSubjectFromPairId(record.pairId);
-  const enabledCalculations = normalizeEnabledCalculations(record.enabledCalculations, {
-    subject: legacySubj,
-    scope: record.scope,
-    keyCode: record.keyCode,
-    pairId: record.pairId,
-  });
+  const enabledCalculations = normalizeEnabledCalculations(
+    record.enabledCalculations,
+    {
+      subject: legacySubj,
+      scope: record.scope,
+      keyCode: record.keyCode,
+      pairId: record.pairId,
+    },
+    record.allowedModules
+  );
+  const allowedModules = enabledCalculationsToAllowedModules(enabledCalculations);
   const masterApps = normalizeMasterApps(record.masterApps, record.isMaster, legacySubj);
   const subject = resolvePrimarySubjectFromRecord(
     enabledCalculations,
@@ -1115,6 +1160,7 @@ export function upsertLocalAdminLicense(record: ManagedLicenseRecord): void {
     masterApps,
     isMaster: masterApps.length > 0,
     enabledCalculations,
+    allowedModules,
     updatedAt: now,
     source: 'local',
   };
@@ -1205,6 +1251,7 @@ export function setLocalMasterKeysForApp(appId: AppId, targetKeyHashes: string[]
             appId,
             isMaster: nextMaster,
             masterApps: nextMasterApps,
+            allowedModules: rec?.allowedModules ?? ses.allowedModules,
           })
         );
         if (nextMaster) {
@@ -1408,6 +1455,7 @@ export function saveActiveLicenseSession(
     isMaster?: boolean;
     masterApps?: AppId[];
     enabledCalculations?: EnabledCalculationsMap;
+    allowedModules?: AllowedModulesMap;
     subject?: LicenseSubject;
     appId?: AppId;
   }
@@ -1417,6 +1465,11 @@ export function saveActiveLicenseSession(
   const targetSubject = extra?.subject ?? CURRENT_APP_SUBJECT;
   const targetAppId = extra?.appId ?? subjectToAppId(targetSubject);
   const prev = getActiveLicenseSession(scope, targetSubject);
+  const resolvedAllowedModules =
+    extra?.allowedModules ??
+    (extra?.enabledCalculations
+      ? enabledCalculationsToAllowedModules(extra.enabledCalculations)
+      : undefined);
   const record: ActiveLicenseSession = {
     active: true,
     keyHash,
@@ -1429,6 +1482,7 @@ export function saveActiveLicenseSession(
     isMaster: extra?.isMaster ?? false,
     masterApps: extra?.masterApps ?? (extra?.isMaster ? [targetAppId] : []),
     enabledCalculations: extra?.enabledCalculations,
+    allowedModules: resolvedAllowedModules,
   };
   storage.setItem(getSessionStorageKey(scope, targetSubject), JSON.stringify(record));
   dispatchLicenseChangeEvent();
@@ -1517,15 +1571,23 @@ function getEffectiveSessionCalculations(
   builtIn: BuiltInKeyDef | undefined
 ): EnabledCalculationsMap {
   if (localRec) {
-    return normalizeEnabledCalculations(localRec.enabledCalculations, {
-      subject: localRec.subject,
-      scope: localRec.scope,
-      keyCode: localRec.keyCode,
-      pairId: localRec.pairId,
-    });
+    return normalizeEnabledCalculations(
+      localRec.enabledCalculations,
+      {
+        subject: localRec.subject,
+        scope: localRec.scope,
+        keyCode: localRec.keyCode,
+        pairId: localRec.pairId,
+      },
+      localRec.allowedModules
+    );
   }
-  if (session.enabledCalculations) {
-    return normalizeEnabledCalculations(session.enabledCalculations);
+  if (session.enabledCalculations || session.allowedModules) {
+    return normalizeEnabledCalculations(
+      session.enabledCalculations,
+      undefined,
+      session.allowedModules
+    );
   }
   return inferEnabledCalculationsFromLegacy({
     subject: builtIn?.subject ?? session.subject ?? 'teplofiz',
@@ -1550,20 +1612,24 @@ function isCalculationAllowedBySession(
     return false;
   }
 
-  const expectedAppId = subjectToAppId(subject);
   const masterHashes = getLocalMasterKeyHashes(subject);
   if (isSessionMaster(session, localMap, masterHashes, subject)) {
     return true;
   }
 
   // Для локальной сессии или встроенного ключа проверяем права
-  if (localRec || session.enabledCalculations || builtIn) {
+  if (localRec || session.enabledCalculations || session.allowedModules || builtIn) {
     const calcs = getEffectiveSessionCalculations(session, localRec, builtIn);
     if (calcs[calcKey] === true) {
       return true;
     }
-    // Если в сессии есть enabledCalculations, явно контролируем флаг
-    if (localRec?.enabledCalculations || session.enabledCalculations) {
+    // Если в сессии есть enabledCalculations или allowedModules, явно контролируем флаг
+    if (
+      localRec?.enabledCalculations ||
+      localRec?.allowedModules ||
+      session.enabledCalculations ||
+      session.allowedModules
+    ) {
       return false;
     }
   }
@@ -1590,6 +1656,10 @@ export function isCalculationEnabled(calcKey: CalculationKey): boolean {
     isCalculationAllowedBySession(cipherSes, localMap, subject, calcKey) ||
     isCalculationAllowedBySession(basementSes, localMap, subject, calcKey)
   );
+}
+
+export function isModuleAllowed(moduleId: ModuleId): boolean {
+  return isCalculationEnabled(MODULE_TO_CALCULATION_KEY[moduleId]);
 }
 
 export function isLicenseActive(
@@ -1677,7 +1747,12 @@ export async function activateLicense(
   const builtInRec = BUILT_IN_KEYS.find((b) => b.hash === computedHash);
 
   // Старый префикс (E..., C..., B..., TGU-...) блокирует чужие приложения, если ключ не имеет явных мультипредметных прав
-  if (!localRec?.enabledCalculations && inferredPrefixSubject && inferredPrefixSubject !== expectedSubject) {
+  if (
+    !localRec?.enabledCalculations &&
+    !localRec?.allowedModules &&
+    inferredPrefixSubject &&
+    inferredPrefixSubject !== expectedSubject
+  ) {
     return {
       success: false,
       wrongSubject: true,
@@ -1705,18 +1780,23 @@ export async function activateLicense(
   }
 
   const enabledCalculations = localRec
-    ? normalizeEnabledCalculations(localRec.enabledCalculations, {
-        subject: localRec.subject,
-        scope: localRec.scope,
-        keyCode: localRec.keyCode,
-        pairId: localRec.pairId,
-      })
+    ? normalizeEnabledCalculations(
+        localRec.enabledCalculations,
+        {
+          subject: localRec.subject,
+          scope: localRec.scope,
+          keyCode: localRec.keyCode,
+          pairId: localRec.pairId,
+        },
+        localRec.allowedModules
+      )
     : inferEnabledCalculationsFromLegacy({
         subject: builtInRec!.subject,
         scope: builtInRec!.scope,
         keyCode: builtInRec!.code,
         pairId: builtInRec!.pairId,
       });
+  const allowedModules = normalizeAllowedModules(localRec?.allowedModules, enabledCalculations);
 
   const masterHashesForApp = getLocalMasterKeyHashes(expectedSubject);
   const masterApps = localRec
@@ -1788,6 +1868,7 @@ export async function activateLicense(
           isMaster: true,
           masterApps,
           enabledCalculations,
+          allowedModules,
           subject: expectedSubject,
           appId: expectedAppId,
         });
@@ -1804,6 +1885,7 @@ export async function activateLicense(
         isMaster: true,
         masterApps,
         enabledCalculations,
+        allowedModules,
         message: `Мастер-лицензия активирована для «${APP_DEFINITIONS[expectedAppId].label}»! Открыт полный доступ без ограничений и фиксации.`,
       };
     }
@@ -1857,6 +1939,7 @@ export async function activateLicense(
         isMaster: false,
         masterApps,
         enabledCalculations,
+        allowedModules,
         subject: expectedSubject,
         appId: expectedAppId,
       });
@@ -1879,6 +1962,7 @@ export async function activateLicense(
         isMaster: false,
         masterApps,
         enabledCalculations,
+        allowedModules,
         cipherSnapshot: primaryScope === 'cipher' ? (restoredSnapshot as DecodedCipher) : undefined,
         basementOverrides:
           primaryScope === 'basement' ? (restoredSnapshot as Partial<CalculationOverrides>) : undefined,
@@ -1899,6 +1983,7 @@ export async function activateLicense(
       isMaster: false,
       masterApps,
       enabledCalculations,
+      allowedModules,
       cipherSnapshot: primaryScope === 'cipher' ? (adminSnap as DecodedCipher | null) : undefined,
       basementOverrides:
         primaryScope === 'basement' ? (adminSnap as Partial<CalculationOverrides> | null) : undefined,

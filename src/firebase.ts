@@ -21,12 +21,66 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
+export interface FirebaseAppletConfig {
+  projectId: string;
+  appId: string;
+  apiKey: string;
+  authDomain: string;
+  firestoreDatabaseId?: string;
+  storageBucket?: string;
+  messagingSenderId?: string;
+}
+
 export const ADMIN_EMAIL = 'vladsinkevich3@gmail.com';
 export const ADMIN_EMAILS = ['vladsinkevich3@gmail.com', 'vladautodesk2024@gmail.com'] as const;
-export const FIREBASE_PROJECT_ID = firebaseConfig?.projectId || '';
-export const FIREBASE_AUTH_SETTINGS_URL = FIREBASE_PROJECT_ID
-  ? `https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/authentication/settings`
-  : 'https://console.firebase.google.com/';
+
+let appInstance: FirebaseApp | null = null;
+let dbInstance: Firestore | null = null;
+let authInstance: Auth | null = null;
+let connectionTested = false;
+
+export let isFirebaseConfigured = false;
+export let FIREBASE_PROJECT_ID = '';
+export let FIREBASE_AUTH_SETTINGS_URL = 'https://console.firebase.google.com/';
+export let firebaseApp: FirebaseApp | null = null;
+export let db: Firestore | null = null;
+export let auth: Auth | null = null;
+
+export function getFirebaseDb(): Firestore | null {
+  return dbInstance;
+}
+
+export function getFirebaseAuth(): Auth | null {
+  return authInstance;
+}
+
+export function initLicenseFirebase(config: FirebaseAppletConfig): void {
+  if (!config?.projectId || config.projectId === 'remixed-project-id' || !config.apiKey) {
+    return;
+  }
+
+  FIREBASE_PROJECT_ID = config.projectId;
+  FIREBASE_AUTH_SETTINGS_URL = `https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/authentication/settings`;
+  isFirebaseConfigured = true;
+
+  if (typeof window !== 'undefined') {
+    if (!appInstance) {
+      appInstance = getApps().length > 0 ? getApps()[0] : initializeApp(config);
+      dbInstance = config.firestoreDatabaseId
+        ? getFirestore(appInstance, config.firestoreDatabaseId)
+        : getFirestore(appInstance);
+      authInstance = getAuth(appInstance);
+    }
+
+    firebaseApp = appInstance;
+    db = dbInstance;
+    auth = authInstance;
+
+    if (dbInstance && !connectionTested) {
+      void testConnection();
+    }
+  }
+}
 
 export type GoogleAuthErrorKind =
   | 'unauthorized-domain'
@@ -129,27 +183,6 @@ export interface FirestoreErrorInfo {
   };
 }
 
-let appInstance: FirebaseApp | null = null;
-let dbInstance: Firestore | null = null;
-let authInstance: Auth | null = null;
-
-export const isFirebaseConfigured = Boolean(
-  firebaseConfig &&
-    firebaseConfig.projectId &&
-    firebaseConfig.projectId !== 'remixed-project-id' &&
-    firebaseConfig.apiKey
-);
-
-if (isFirebaseConfigured && typeof window !== 'undefined') {
-  appInstance = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
-  dbInstance = getFirestore(appInstance, firebaseConfig.firestoreDatabaseId);
-  authInstance = getAuth(appInstance);
-}
-
-export const firebaseApp = appInstance;
-export const db = dbInstance;
-export const auth = authInstance;
-
 export function isSignedInAdmin(user: User | null | undefined): boolean {
   const email = user?.email?.toLowerCase();
   return Boolean(
@@ -161,18 +194,20 @@ export function isSignedInAdmin(user: User | null | undefined): boolean {
 }
 
 export async function signInAdminWithGoogle(): Promise<User> {
-  if (!auth) {
+  const currentAuth = getFirebaseAuth();
+  if (!currentAuth) {
     throw new Error('Firebase Auth не инициализирован.');
   }
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: 'select_account' });
-  const result = await signInWithPopup(auth, provider);
+  const result = await signInWithPopup(currentAuth, provider);
   return result.user;
 }
 
 export async function signOutAdmin(): Promise<void> {
-  if (!auth) return;
-  await signOut(auth);
+  const currentAuth = getFirebaseAuth();
+  if (!currentAuth) return;
+  await signOut(currentAuth);
 }
 
 export function handleFirestoreError(
@@ -180,7 +215,7 @@ export function handleFirestoreError(
   operationType: OperationType,
   path: string | null
 ): never {
-  const currentUser = auth?.currentUser;
+  const currentUser = getFirebaseAuth()?.currentUser;
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
@@ -213,13 +248,12 @@ export function isPermissionOrOfflineError(error: unknown): {
   };
 }
 
-let connectionTested = false;
-
 export async function testConnection(): Promise<void> {
-  if (!db || connectionTested || typeof window === 'undefined') return;
+  const currentDb = getFirebaseDb();
+  if (!currentDb || connectionTested || typeof window === 'undefined') return;
   connectionTested = true;
   try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
+    await getDocFromServer(doc(currentDb, 'test', 'connection'));
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
       console.error('Please check your Firebase configuration (Firestore client is offline).');
@@ -227,6 +261,6 @@ export async function testConnection(): Promise<void> {
   }
 }
 
-if (db && typeof window !== 'undefined') {
-  void testConnection();
+if (firebaseConfig) {
+  initLicenseFirebase(firebaseConfig);
 }

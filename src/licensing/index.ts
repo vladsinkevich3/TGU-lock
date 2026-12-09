@@ -47,6 +47,7 @@ export {
   isLicenseActive,
   isMasterLicenseActive,
   isMasterLicenseActiveForApp,
+  isModuleAllowed,
   isWordExportLicensed,
   lockCalculation,
   setLocalMasterKeysForApp,

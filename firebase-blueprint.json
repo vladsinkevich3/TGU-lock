@@ -119,6 +119,17 @@
             "tgu_1": { "type": "boolean" }
           }
         },
+        "allowedModules": {
+          "type": "object",
+          "description": "Unified 5-module permission flags (calc_1..calc_5) synchronized with enabledCalculations.",
+          "properties": {
+            "calc_1": { "type": "boolean" },
+            "calc_2": { "type": "boolean" },
+            "calc_3": { "type": "boolean" },
+            "calc_4": { "type": "boolean" },
+            "calc_5": { "type": "boolean" }
+          }
+        },
         "createdBy": {
           "type": "string",
           "description": "Admin Firebase Auth UID who created this record.",
@@ -225,6 +236,17 @@
             "ecology_1": { "type": "boolean" },
             "ecology_2": { "type": "boolean" },
             "tgu_1": { "type": "boolean" }
+          }
+        },
+        "allowedModules": {
+          "type": "object",
+          "description": "Unified 5-module permission flags (calc_1..calc_5) synchronized with enabledCalculations.",
+          "properties": {
+            "calc_1": { "type": "boolean" },
+            "calc_2": { "type": "boolean" },
+            "calc_3": { "type": "boolean" },
+            "calc_4": { "type": "boolean" },
+            "calc_5": { "type": "boolean" }
           }
         },
         "adminRevision": {

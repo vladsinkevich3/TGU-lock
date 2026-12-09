@@ -37,10 +37,16 @@ import {
   isLicenseActive,
   isMasterLicenseActiveForApp,
   isCalculationEnabled,
+  isModuleAllowed,
   createUnifiedLicenseLocal,
   activateUnifiedLicense,
   getPresetCalculations,
   detectPresetFromCalculations,
+  enabledCalculationsToAllowedModules,
+  allowedModulesToEnabledCalculations,
+  normalizeAllowedModules,
+  normalizeEnabledCalculations,
+  emptyAllowedModules,
   MAX_MASTER_KEYS_PER_APP,
 } from './license';
 import ExcelJS from 'exceljs';
@@ -1001,3 +1007,77 @@ test('История изменений лицензий (recordLicenseChangeHis
   assert.equal(hasRequestBeenNotified('req_123'), true);
   assert.equal(markRequestNotified('req_123'), false);
 });
+
+test('Модуль 5 расчётов allowedModules (calc_1..calc_5): маппинг, активация calc_5 и adminRevision', async () => {
+  installMemoryLocalStorage();
+
+  const calcs = getPresetCalculations('tgu');
+  const mods = enabledCalculationsToAllowedModules(calcs);
+  assert.deepEqual(mods, {
+    calc_1: false,
+    calc_2: false,
+    calc_3: false,
+    calc_4: false,
+    calc_5: true,
+  });
+  assert.deepEqual(allowedModulesToEnabledCalculations(mods), calcs);
+
+  // Нормализация из одного лишь allowedModules (без enabledCalculations)
+  const fromModsOnly = normalizeEnabledCalculations(undefined, undefined, {
+    calc_1: true,
+    calc_3: true,
+    calc_5: false,
+  });
+  assert.deepEqual(fromModsOnly, {
+    thermophysics_1: true,
+    thermophysics_2: false,
+    ecology_1: true,
+    ecology_2: false,
+    tgu_1: false,
+  });
+  assert.deepEqual(normalizeAllowedModules(undefined, fromModsOnly), {
+    calc_1: true,
+    calc_2: false,
+    calc_3: true,
+    calc_4: false,
+    calc_5: false,
+  });
+
+  // Создаём единый ключ с allowedModules (calc_1 и calc_5)
+  const customMods = {
+    ...emptyAllowedModules(),
+    calc_1: true,
+    calc_5: true,
+  };
+  const unified = await createUnifiedLicenseLocal({
+    ownerName: 'Модульный Тест',
+    enabledCalculations: allowedModulesToEnabledCalculations(customMods),
+    allowedModules: customMods,
+  });
+  assert.deepEqual(unified.allowedModules, customMods);
+  assert.equal(unified.enabledCalculations.tgu_1, true);
+  assert.equal(unified.enabledCalculations.thermophysics_1, true);
+
+  const actTgu = await activateUnifiedLicense(unified.keyCode, 'tgu');
+  assert.equal(actTgu.success, true);
+  assert.deepEqual(actTgu.allowedModules, customMods);
+  assert.equal(isModuleAllowed('calc_5'), true);
+  assert.equal(isModuleAllowed('calc_4'), false);
+
+  const actTf = await activateUnifiedLicense(unified.keyCode, 'thermophysics', 'cipher');
+  assert.equal(actTf.success, true);
+  assert.equal(isModuleAllowed('calc_1'), true);
+  assert.equal(isModuleAllowed('calc_2'), false);
+
+  // Отключаем calc_5 и увеличиваем adminRevision — доступ к calc_5 снимается немедленно
+  const rec = getAllLocalManagedLicenses().find((r) => r.keyHash === unified.keyHash)!;
+  upsertLocalAdminLicense({
+    ...rec,
+    enabledCalculations: { ...rec.enabledCalculations, tgu_1: false },
+    allowedModules: { ...customMods, calc_5: false },
+    adminRevision: rec.adminRevision + 1,
+  });
+  assert.equal(isModuleAllowed('calc_5'), false);
+  assert.equal(isModuleAllowed('calc_1'), true);
+});
+

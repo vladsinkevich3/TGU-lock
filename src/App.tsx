@@ -29,6 +29,7 @@ import {
   getLockedSnapshot,
   isCalculationLocked,
   isMasterLicenseActive,
+  isModuleAllowed,
   lockCalculation,
   subscribeLicenseChanges,
 } from './logic/license';
@@ -85,7 +86,7 @@ function getInitialTguState(): {
 } {
   const isMaster = isMasterLicenseActive('tgu');
   const status = getLicenseStatus('tgu');
-  const isLicensed = isMaster || status.cipher || status.basement;
+  const isLicensed = isMaster || isModuleAllowed('calc_5') || status.cipher || status.basement;
   if (isLicensed && !isMaster && isCalculationLocked('cipher', 'tgu')) {
     const snap = getLockedSnapshot<unknown>('cipher', 'tgu');
     if (isTguSnapshot(snap)) {
@@ -274,7 +275,11 @@ export default function App() {
       }
       setTguLicenseStatus((prev) => {
         const wasLicensed = prev.cipher || prev.basement;
-        const nowLicensed = nextTguStatus.cipher || nextTguStatus.basement || nextTguMaster;
+        const nowLicensed =
+          nextTguStatus.cipher ||
+          nextTguStatus.basement ||
+          nextTguMaster ||
+          isModuleAllowed('calc_5');
         if (wasLicensed && !nowLicensed) {
           setDraftInput(DEFAULT_TGU_SARATOV_MOSCOW_INPUT);
           setCommittedInput(DEFAULT_TGU_SARATOV_MOSCOW_INPUT);
@@ -291,7 +296,7 @@ export default function App() {
   // Облачная real-time подписка на активный ключ предмета 'tgu'
   useEffect(() => {
     const activeHash = tguCipherKeyHash || tguBasementKeyHash;
-    if ((!tguLicenseStatus.cipher && !tguLicenseStatus.basement) || !activeHash) return;
+    if ((!tguLicenseStatus.cipher && !tguLicenseStatus.basement && !isModuleAllowed('calc_5')) || !activeHash) return;
     return subscribeToActiveLicenseCloud(
       'cipher',
       activeHash,
@@ -305,8 +310,22 @@ export default function App() {
         onRemoteUpdate: (payload, isAdminPush) => {
           const nextStatus = getLicenseStatus('tgu');
           const nextMaster = isMasterLicenseActive('tgu') || Boolean(payload.isMaster);
+          const hasCalc5Access =
+            nextMaster ||
+            Boolean(payload.allowedModules?.calc_5) ||
+            Boolean(payload.enabledCalculations?.tgu_1) ||
+            isModuleAllowed('calc_5');
           setTguLicenseStatus(nextStatus);
           setIsTguMasterMode(nextMaster);
+          if (!hasCalc5Access) {
+            setIsVariantLocked(false);
+            setDraftInput(DEFAULT_TGU_SARATOV_MOSCOW_INPUT);
+            setCommittedInput(DEFAULT_TGU_SARATOV_MOSCOW_INPUT);
+            if (isAdminPush) {
+              showToast('Доступ к модулю ТГУ отключён администратором.');
+            }
+            return;
+          }
           if (nextMaster) {
             setIsVariantLocked(false);
             if (isAdminPush) {
@@ -337,6 +356,7 @@ export default function App() {
   const handleLocalActiveLicenseUpdated = useCallback((record: ManagedLicenseRecord) => {
     const touchesTgu =
       record.subject === 'tgu' ||
+      Boolean(record.allowedModules?.calc_5) ||
       Boolean(record.enabledCalculations?.tgu_1) ||
       Boolean(record.masterApps?.includes('tgu')) ||
       record.keyHash === tguCipherKeyHash ||
@@ -356,7 +376,10 @@ export default function App() {
 
   const effectiveTguMaster = isTguMasterMode;
   const effectiveTguLicensed =
-    effectiveTguMaster || tguLicenseStatus.cipher || tguLicenseStatus.basement;
+    effectiveTguMaster ||
+    tguLicenseStatus.cipher ||
+    tguLicenseStatus.basement ||
+    isModuleAllowed('calc_5');
   const isBothTguKeysActive = effectiveTguLicensed;
 
   const calculation = useMemo(() => calculateTguCoursework(committedInput), [committedInput]);
