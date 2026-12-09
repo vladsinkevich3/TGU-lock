@@ -23,6 +23,7 @@ import {
   type QueryDocumentSnapshot,
   type QuerySnapshot,
   type DocumentData,
+  getDoc,
 } from 'firebase/firestore';
 import {
   db,
@@ -274,8 +275,47 @@ export async function submitChangeRequest(
   if (validKeyHash) payload.keyHash = validKeyHash;
   if (cleanKeyPreview) payload.keyPreview = cleanKeyPreview;
 
+  // CENTRAL_TGU_AUTO_APPROVE_V1
+  let isAutoApproved = false;
+  if (validKeyHash) {
+    try {
+      const licSnap = await getDoc(doc(db, 'licenses', validKeyHash));
+      if (licSnap.exists()) {
+        const licData = licSnap.data() as Record<string, unknown>;
+        if (licData.active !== false && licData.autoApproveChangeRequests === true) {
+          isAutoApproved = true;
+          payload.status = 'approved';
+          payload.autoApproved = true;
+          payload.adminNote = 'Автоматический ответ: заявка одобрена автоматически.';
+          payload.adminComment = 'Автоматический ответ: заявка одобрена автоматически.';
+          payload.reviewedBy = 'auto_approve';
+          payload.resolvedBy = 'auto_approve';
+          payload.reviewedAt = serverTimestamp();
+          payload.resolvedAt = serverTimestamp();
+        }
+      }
+    } catch {
+      // fallback to pending
+    }
+  }
   try {
     await setDoc(doc(db, CHANGE_REQUESTS_COL, id), payload);
+    if (
+      isAutoApproved &&
+      validKeyHash &&
+      (cleanRequestedChanges.length === 0 ||
+        cleanRequestedChanges.some((c) => c.fieldKey !== 'permissions'))
+    ) {
+      try {
+        await updateDoc(doc(db, 'licenses', validKeyHash), {
+          locked: false,
+          lockedAt: null,
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        // ignore unlock failure
+      }
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `${CHANGE_REQUESTS_COL}/${id}`);
   }
