@@ -401,7 +401,16 @@ export interface BuiltInKeyDef {
   ownerName: string;
 }
 
-export const BUILT_IN_KEYS: BuiltInKeyDef[] = [] /* очищено: строгая проверка через Единый Центр (tgu) */;
+export const BUILT_IN_KEYS: BuiltInKeyDef[] = [
+  {
+    scope: 'cipher',
+    subject: 'tgu',
+    code: 'TGU-PRO-CALC-2026',
+    hash: 'f4857b37a8ea8fe02522d8849d99d59a05ed979aa67be2c3759d3e46d33b9364',
+    pairId: 'builtin-tgu-4',
+    ownerName: 'Встроенный ТГУ PRO #4',
+  },
+];
 
 const STORAGE_KEYS: Record<LicenseScope, string> = {
   cipher: 'teplofiz_lic_cipher_v1',
