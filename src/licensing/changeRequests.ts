@@ -43,6 +43,24 @@ import { validateLicenseContacts } from './contacts';
 import { dispatchPublicChangeRequestNotifications } from './notifications';
 import type { ChangeRequestItem, ChangeRequestRecord, ChangeRequestStatus } from './types';
 
+
+// CENTRAL_CF_TGU_CR_V1
+const CENTRAL_TGU_HUB_GLOB = import.meta.glob<{ default?: { workerUrl?: string } }>(
+  ['../central-hub-config.json', '../../central-hub-config.json', '/central-hub-config.json'],
+  { eager: true }
+);
+
+function getTguCentralWorkerUrl(): string {
+  for (const k of Object.keys(CENTRAL_TGU_HUB_GLOB)) {
+    const mod = CENTRAL_TGU_HUB_GLOB[k];
+    const url = mod?.default?.workerUrl;
+    if (typeof url === 'string' && url.trim()) {
+      return url.trim().replace(/\/+$/, '');
+    }
+  }
+  return 'https://license-core-api.vladsinkevich4.workers.dev';
+}
+
 const CHANGE_REQUESTS_COL = 'change_requests';
 const LOCAL_CHANGE_REQUESTS_KEY = 'unified_license_change_requests_v1';
 const CHANGE_REQUESTS_EVENT = 'unified_change_requests_changed';
