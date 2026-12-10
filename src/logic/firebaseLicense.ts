@@ -94,6 +94,138 @@ import {
 
 
 
+// CENTRAL_CLOUDFLARE_CLIENT_V1
+interface CentralHubJsonConfig {
+  provider?: string;
+  workerUrl?: string;
+  hybridLegacySupport?: boolean;
+}
+
+const CENTRAL_HUB_CONFIG_GLOB = import.meta.glob<{ default?: CentralHubJsonConfig }>(
+  ['../central-hub-config.json', '../../central-hub-config.json', '/central-hub-config.json'],
+  { eager: true }
+);
+
+const KNOWN_LEGACY_KEY_HASHES = new Set<string>([
+  'a85f04f1a20ae6e8158bcbb4e0e66416025ed594c36f93f13dcd9afcaca8ac64', '112863d63d6329df7371829b3e7a4124a3bff1150d2262518021a6cc84fe6153', '4ca58add106d5624fd35f406a8089ec3270edc670a63e32bb0a5fb8504f9ac0e', '107183db1be81fc5adf4e5cab5fb8de63d0f6988021eef3a4ef7975ca9a66bd2', '78ac77a7893b9085eeffb7aa193ca086c6a73e40a45157d021200ae9353ecea9', 'b40c1eb7605c5d0a94f2e691c7c51d62f5872c4ec06d1fd99969f140574a22a4', 'f4857b37a8ea8fe02522d8849d99d59a05ed979aa67be2c3759d3e46d33b9364', '2dde03b66fef166308bf3ab5bc20bfc3ee030ec70454876eb7fe02074cf1e296',
+]);
+
+function getCentralCloudflareConfig(): { workerUrl: string; hybridLegacySupport: boolean } {
+  let cfg: CentralHubJsonConfig | null = null;
+  for (const key of Object.keys(CENTRAL_HUB_CONFIG_GLOB)) {
+    const mod = CENTRAL_HUB_CONFIG_GLOB[key];
+    const candidate =
+      mod && typeof mod === 'object'
+        ? mod.default ?? (mod as unknown as CentralHubJsonConfig)
+        : null;
+    if (
+      candidate &&
+      typeof candidate === 'object' &&
+      ('workerUrl' in candidate || 'provider' in candidate)
+    ) {
+      cfg = candidate;
+      break;
+    }
+  }
+  const rawUrl =
+    typeof cfg?.workerUrl === 'string' && cfg.workerUrl.trim()
+      ? cfg.workerUrl.trim().replace(/\/+$/, '')
+      : 'https://license-core-api.vladsinkevich4.workers.dev';
+  const hybridLegacySupport =
+    typeof cfg?.hybridLegacySupport === 'boolean'
+      ? cfg.hybridLegacySupport
+      : true;
+  return { workerUrl: rawUrl, hybridLegacySupport };
+}
+
+async function fetchCloudflareLicenseDoc(keyHash: string): Promise<{
+  configured: boolean;
+  exists: boolean;
+  license: Record<string, unknown> | null;
+}> {
+  const { workerUrl } = getCentralCloudflareConfig();
+  if (!workerUrl) {
+    return { configured: false, exists: false, license: null };
+  }
+  const res = await fetch(`${workerUrl}/api/licenses/${encodeURIComponent(keyHash)}`, {
+    method: 'GET',
+    headers: { Accept: 'application/json' },
+  });
+  if (res.status === 404) {
+    return { configured: true, exists: false, license: null };
+  }
+  if (!res.ok) {
+    throw new Error(`Cloudflare Worker HTTP ${res.status}`);
+  }
+  const data = (await res.json()) as {
+    exists?: boolean;
+    license?: Record<string, unknown> | null;
+  };
+  return {
+    configured: true,
+    exists: Boolean(data?.exists && data?.license),
+    license: data?.license ?? null,
+  };
+}
+
+async function postCloudflareClientUpdate(
+  keyHash: string,
+  payload: Record<string, unknown>
+): Promise<boolean> {
+  const { workerUrl } = getCentralCloudflareConfig();
+  if (!workerUrl) return false;
+  try {
+    const res = await fetch(
+      `${workerUrl}/api/licenses/${encodeURIComponent(keyHash)}/client-update`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(payload),
+      }
+    );
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+async function postCloudflareChangeRequest(
+  payload: Record<string, unknown>
+): Promise<{
+  configured: boolean;
+  ok: boolean;
+  id?: string;
+  status?: string;
+  autoApproved?: boolean;
+  adminNote?: string;
+}> {
+  const { workerUrl } = getCentralCloudflareConfig();
+  if (!workerUrl) return { configured: false, ok: false };
+  const res = await fetch(`${workerUrl}/api/change-requests`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    return { configured: true, ok: false };
+  }
+  const data = (await res.json()) as {
+    id?: string;
+    status?: string;
+    autoApproved?: boolean;
+    adminNote?: string;
+  };
+  return {
+    configured: true,
+    ok: true,
+    id: data.id,
+    status: data.status,
+    autoApproved: Boolean(data.autoApproved),
+    adminNote: data.adminNote,
+  };
+}
+// END_CENTRAL_CLOUDFLARE_CLIENT_V1
+
 const LICENSES_COL = 'licenses';
 const ADMIN_LICENSES_COL = 'admin_licenses';
 const FIRESTORE_PAGE_SIZE = 200;
@@ -218,6 +350,35 @@ export async function activateLicenseWithCloud(
   const expectedAppId = subjectToAppId(expectedSubject);
   const inferredPrefixSubject = inferSubjectFromKeyCode(trimmed);
   const keyHash = await hashLicenseKey(trimmed);
+  // CENTRAL_CF_ACTIVATE_PROBE_V1: сначала проверяем ключ в Едином Центре (Cloudflare Workers + D1)
+  const _cfCfg = getCentralCloudflareConfig();
+  let _cfSnap: { exists: () => boolean; data: () => CloudLicenseStateDoc } | null = null;
+  let _cfOnline = false;
+  if (_cfCfg.workerUrl) {
+    try {
+      const _cfRes = await fetchCloudflareLicenseDoc(keyHash);
+      if (_cfRes.configured) {
+        if (_cfRes.exists && _cfRes.license) {
+          _cfOnline = true;
+          _cfSnap = {
+            exists: () => true,
+            data: () => _cfRes.license as unknown as CloudLicenseStateDoc,
+          };
+        } else {
+          if (_cfCfg.hybridLegacySupport) {
+            const _legacyAttempt = await activateLicenseLocal(scope, trimmed, expectedSubject);
+            if (_legacyAttempt.success) return _legacyAttempt;
+          }
+          return {
+            success: false,
+            message: 'Ключ не найден в Едином Центре Лицензий (Cloudflare D1). Проверьте правильность ввода.',
+          };
+        }
+      }
+    } catch (cfErr) {
+      console.warn('[Cloudflare D1] Ошибка сети при проверке ключа:', cfErr);
+    }
+  }
 
   // Мгновенное отклонение встроенных ключей Теплофизики в других приложениях (если не переопределены в облаке)
   const isBuiltInTeplofizKey =
@@ -547,11 +708,8 @@ export async function activateLicenseWithCloud(
     }
   }
 
-  // STRICT_CENTRAL_MISS_RETURN: строгая проверка только через Единый Центр
-  return {
-    success: false,
-    message: 'Ключ не найден в Едином Центре Лицензий. Проверьте правильность ключа или подключение к интернету.',
-  };
+  // HYBRID_LEGACY_FALLBACK: поддержка старых/встроенных ключей как резервных
+  return activateLicenseLocal(scope, trimmed, expectedSubject);
 }
 
 // Дебаунс-таймеры для тюнинга разрешённых параметров
@@ -1717,6 +1875,19 @@ export async function updateLicenseParamsCloud(
     rawCipherPreview?: string;
   }
 ): Promise<void> {
+  // CENTRAL_CF_PARAMS_UPDATE_V1
+  if (getCentralCloudflareConfig().workerUrl && keyHash) {
+    const rawObj = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
+    const cfPayload: Record<string, unknown> = {};
+    if ('locked' in rawObj) cfPayload.locked = Boolean(rawObj.locked);
+    if ('rawCipherPreview' in rawObj) cfPayload.rawCipherPreview = rawObj.rawCipherPreview;
+    if ('cipherSnapshot' in rawObj) cfPayload.cipherSnapshot = rawObj.cipherSnapshot;
+    if ('basementOverrides' in rawObj) cfPayload.basementOverrides = rawObj.basementOverrides;
+    if (Object.keys(cfPayload).length > 0) {
+      const cfOk = await postCloudflareClientUpdate(keyHash, cfPayload);
+      if (cfOk || !db) return;
+    }
+  }
   requireCloudAdminUid();
   if (!db) return;
 
@@ -1791,10 +1962,44 @@ export async function loadCentralLicenseByKeyForAdmin(
   rawKey: string
 ): Promise<CentralAdminLoadedKey | null> {
   const trimmed = rawKey.trim().toUpperCase();
-  if (!trimmed || !db) return null;
+  if (!trimmed) return null;
   const keyHash = await hashLicenseKey(trimmed);
   if (!keyHash) return null;
 
+  try {
+    const cfRes = await fetchCloudflareLicenseDoc(keyHash);
+    if (cfRes.exists && cfRes.license) {
+      const cfData = cfRes.license;
+      const snapName =
+        cfData.cipherSnapshot &&
+        typeof cfData.cipherSnapshot === 'object' &&
+        'studentName' in cfData.cipherSnapshot &&
+        typeof (cfData.cipherSnapshot as Record<string, unknown>).studentName === 'string'
+          ? ((cfData.cipherSnapshot as Record<string, unknown>).studentName as string).trim()
+          : '';
+      return {
+        keyHash,
+        keyCode: trimmed,
+        pairId: typeof cfData.pairId === 'string' && cfData.pairId ? cfData.pairId : keyHash.slice(0, 12),
+        ownerName:
+          (typeof cfData.ownerName === 'string' && cfData.ownerName.trim()) ||
+          snapName ||
+          `Ключ ${trimmed} (tgu)`,
+        notes: typeof cfData.notes === 'string' ? cfData.notes : '',
+        locked: Boolean(cfData.locked),
+        adminRevision: typeof cfData.adminRevision === 'number' ? cfData.adminRevision : 0,
+        rawCipherPreview: typeof cfData.rawCipherPreview === 'string' ? cfData.rawCipherPreview : '',
+        cipherSnapshot: cfData.cipherSnapshot ?? null,
+        basementOverrides: cfData.basementOverrides ?? null,
+        active: cfData.active !== false,
+        isAdminSignedIn: true,
+      };
+    }
+  } catch {
+    // fallback to Firestore if available
+  }
+
+  if (!db) return null;
   const snap = await getDoc(doc(db, LICENSES_COL, keyHash));
   if (!snap.exists()) return null;
   const data = snap.data() as CloudLicenseStateDoc;
