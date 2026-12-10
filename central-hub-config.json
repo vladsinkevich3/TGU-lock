@@ -1,0 +1,5 @@
+{
+  "provider": "cloudflare-d1",
+  "workerUrl": "https://license-core-api.vladsinkevich4.workers.dev",
+  "hybridLegacySupport": true
+}
