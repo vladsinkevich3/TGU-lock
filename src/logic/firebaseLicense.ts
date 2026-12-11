@@ -128,9 +128,15 @@ function getCentralCloudflareConfig(): { workerUrl: string; hybridLegacySupport:
     }
   }
   const rawUrl =
-    typeof cfg?.workerUrl === 'string' && cfg.workerUrl.trim()
+    (typeof cfg?.workerUrl === 'string' && cfg.workerUrl.trim()
       ? cfg.workerUrl.trim().replace(/\/+$/, '')
-      : 'https://license-core-api.vladsinkevich4.workers.dev';
+      : '') ||
+    (typeof import.meta !== 'undefined' &&
+    typeof (import.meta as any).env?.VITE_CLOUDFLARE_WORKER_URL === 'string' &&
+    (import.meta as any).env.VITE_CLOUDFLARE_WORKER_URL.trim()
+      ? (import.meta as any).env.VITE_CLOUDFLARE_WORKER_URL.trim().replace(/\/+$/, '')
+      : '') ||
+    'https://license-core-api.vladsinkevich4.workers.dev';
   const hybridLegacySupport =
     typeof cfg?.hybridLegacySupport === 'boolean'
       ? cfg.hybridLegacySupport
@@ -142,6 +148,13 @@ function getCentralCloudflareConfig(): { workerUrl: string; hybridLegacySupport:
 const CF_ADMIN_TOKEN_STORAGE_KEY = 'cf_hub_admin_token_v1';
 let _cfAdminToken: string | null = (() => {
   try {
+    if (typeof window !== 'undefined') {
+      const qToken = new URLSearchParams(window.location.search).get('adminToken');
+      if (qToken) {
+        sessionStorage.setItem(CF_ADMIN_TOKEN_STORAGE_KEY, qToken);
+        return qToken;
+      }
+    }
     return typeof sessionStorage !== 'undefined'
       ? sessionStorage.getItem(CF_ADMIN_TOKEN_STORAGE_KEY)
       : null;
