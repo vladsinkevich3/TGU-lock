@@ -272,7 +272,7 @@ export function getLocalMasterKeyMapByApp(): Record<AppId, string[]> {
         if (Array.isArray(arr)) {
           base[appId] = Array.from(
             new Set(arr.filter((x): x is string => typeof x === 'string' && x.length > 0))
-          ).slice(0, MAX_MASTER_KEYS_PER_APP);
+          );
         }
       }
       return base;
@@ -288,7 +288,7 @@ export function getLocalMasterKeyMapByApp(): Record<AppId, string[]> {
         if (Array.isArray(arr)) {
           base[appId] = Array.from(
             new Set(arr.filter((x): x is string => typeof x === 'string' && x.length > 0))
-          ).slice(0, MAX_MASTER_KEYS_PER_APP);
+          );
         }
       }
       return base;
@@ -305,7 +305,7 @@ export function getLocalMasterKeyMapByApp(): Record<AppId, string[]> {
           if (!matchedHashes.includes(rec.keyHash)) matchedHashes.push(rec.keyHash);
         }
       }
-      base.thermophysics = matchedHashes.slice(0, MAX_MASTER_KEYS_PER_APP);
+      base.thermophysics = matchedHashes;
     }
   } catch {
     return emptyMasterKeysByAppMap();
@@ -334,9 +334,9 @@ function writeLocalMasterKeyMapByApp(map: Record<AppId, string[]>): void {
   const storage = getSafeStorage();
   if (!storage) return;
   const normalizedApp: Record<AppId, string[]> = {
-    thermophysics: Array.from(new Set(map.thermophysics)).slice(0, MAX_MASTER_KEYS_PER_APP),
-    ecology: Array.from(new Set(map.ecology)).slice(0, MAX_MASTER_KEYS_PER_APP),
-    tgu: Array.from(new Set(map.tgu)).slice(0, MAX_MASTER_KEYS_PER_APP),
+    thermophysics: Array.from(new Set(map.thermophysics)),
+    ecology: Array.from(new Set(map.ecology)),
+    tgu: Array.from(new Set(map.tgu)),
   };
   const normalizedSubj: Record<LicenseSubject, string[]> = {
     teplofiz: normalizedApp.thermophysics,
@@ -877,7 +877,7 @@ export async function createUnifiedLicenseLocal(
   if (masterApps.length > 0) {
     const byApp = getLocalMasterKeyMapByApp();
     for (const appId of masterApps) {
-      if (!byApp[appId].includes(keyHash) && byApp[appId].length < MAX_MASTER_KEYS_PER_APP) {
+      if (!byApp[appId].includes(keyHash) ) {
         byApp[appId] = [...byApp[appId], keyHash];
       }
     }
@@ -1102,7 +1102,7 @@ export function upsertLocalAdminLicense(record: ManagedLicenseRecord): void {
     const wantsMaster = masterApps.includes(appId);
     const hasIt = byApp[appId].includes(record.keyHash);
     if (wantsMaster && !hasIt) {
-      byApp[appId] = [...byApp[appId], record.keyHash].slice(0, MAX_MASTER_KEYS_PER_APP);
+      byApp[appId] = [...byApp[appId], record.keyHash];
     } else if (!wantsMaster && hasIt) {
       byApp[appId] = byApp[appId].filter((h) => h !== record.keyHash);
     }
@@ -1126,7 +1126,7 @@ export function setLocalMasterKeysForApp(appId: AppId, targetKeyHashes: string[]
   const allHashSet = new Set(all.map((r) => r.keyHash));
   const nextHashes = Array.from(
     new Set(targetKeyHashes.filter((h) => allHashSet.has(h)))
-  ).slice(0, MAX_MASTER_KEYS_PER_APP);
+  );
   const nextSet = new Set(nextHashes);
 
   for (const rec of all) {
@@ -1212,7 +1212,7 @@ export function toggleLocalMasterKeyForApp(
     if (currentForApp.includes(keyHash)) {
       return { ok: true };
     }
-    if (currentForApp.length >= MAX_MASTER_KEYS_PER_APP) {
+    if (false) {
       return {
         ok: false,
         message: `Для приложения «${APP_DEFINITIONS[appId].label}» уже выбрано максимум ${MAX_MASTER_KEYS_PER_APP} мастер-лицензии. Сначала снимите одну из них.`,
@@ -1267,7 +1267,7 @@ export function setLocalMasterPair(
   const pairHashes = all
     .filter((r) => r.pairId === pairId && (r.subject === subject || hasAnyAccessForApp(r.enabledCalculations, r.masterApps, appId)))
     .map((r) => r.keyHash)
-    .slice(0, MAX_MASTER_KEYS_PER_APP);
+    ;
   if (storage && subject === CURRENT_APP_SUBJECT) {
     storage.setItem(MASTER_PAIR_STORAGE_KEY, pairId);
   }
@@ -1998,6 +1998,7 @@ export function lockCalculation<T>(
         writeLocalAdminLicenses(localMap);
       }
     }
+    dispatchLicenseChangeEvent();
   } catch (err) {
     console.error('Ошибка сохранения фиксации расчета в localStorage:', err);
   }
