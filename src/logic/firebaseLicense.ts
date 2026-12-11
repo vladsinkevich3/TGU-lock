@@ -138,9 +138,19 @@ function getCentralCloudflareConfig(): { workerUrl: string; hybridLegacySupport:
   return { workerUrl: rawUrl, hybridLegacySupport };
 }
 
-// Сессия администратора в памяти JS (никогда не сохраняется в localStorage / sessionStorage)
-let _cfAdminToken: string | null = null;
+// Сессия администратора ЕЦУЛ (Cloudflare D1) в рамках текущей вкладки браузера
+const CF_ADMIN_TOKEN_STORAGE_KEY = 'cf_hub_admin_token_v1';
+let _cfAdminToken: string | null = (() => {
+  try {
+    return typeof sessionStorage !== 'undefined'
+      ? sessionStorage.getItem(CF_ADMIN_TOKEN_STORAGE_KEY)
+      : null;
+  } catch {
+    return null;
+  }
+})();
 const _cfAdminListeners = new Set<(signedIn: boolean) => void>();
+const _cfAdminDataListeners = new Set<() => void>();
 
 export function isCloudflareAdminSignedIn(): boolean {
   return Boolean(_cfAdminToken);
@@ -156,6 +166,39 @@ export function subscribeCloudflareAdminSession(cb: (signedIn: boolean) => void)
   return () => {
     _cfAdminListeners.delete(cb);
   };
+}
+
+export function subscribeCloudflareAdminDataChanges(cb: () => void): () => void {
+  _cfAdminDataListeners.add(cb);
+  const onDomRefresh = () => cb();
+  if (typeof window !== 'undefined') {
+    window.addEventListener('cf_hub_admin_data_refresh', onDomRefresh);
+  }
+  return () => {
+    _cfAdminDataListeners.delete(cb);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('cf_hub_admin_data_refresh', onDomRefresh);
+    }
+  };
+}
+
+export function notifyCloudflareAdminDataRefresh(): void {
+  _cfAdminDataListeners.forEach((fn) => {
+    try {
+      fn();
+    } catch {
+      // ignore
+    }
+  });
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('cf_hub_admin_data_refresh'));
+  }
+}
+
+export function notifyCloudflareLicenseUpdated(keyHash?: string): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('cf_hub_license_updated', { detail: { keyHash } }));
+  }
 }
 
 export async function loginCentralCloudflareAdmin(
@@ -176,6 +219,13 @@ export async function loginCentralCloudflareAdmin(
     const data = (await res.json()) as { token?: string };
     if (data?.token) {
       _cfAdminToken = data.token;
+      try {
+        if (typeof sessionStorage !== 'undefined') {
+          sessionStorage.setItem(CF_ADMIN_TOKEN_STORAGE_KEY, data.token);
+        }
+      } catch {
+        // ignore
+      }
       _cfAdminListeners.forEach((fn) => {
         try {
           fn(true);
@@ -183,6 +233,7 @@ export async function loginCentralCloudflareAdmin(
           // ignore
         }
       });
+      notifyCloudflareAdminDataRefresh();
       return { success: true };
     }
     return { success: false, message: 'Токен администратора не получен.' };
@@ -196,6 +247,13 @@ export async function loginCentralCloudflareAdmin(
 
 export function logoutCentralCloudflareAdmin(): void {
   _cfAdminToken = null;
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.removeItem(CF_ADMIN_TOKEN_STORAGE_KEY);
+    }
+  } catch {
+    // ignore
+  }
   _cfAdminListeners.forEach((fn) => {
     try {
       fn(false);
@@ -208,19 +266,20 @@ export function logoutCentralCloudflareAdmin(): void {
 export async function cfAdminRequest<T>(path: string, init?: RequestInit): Promise<T> {
   const { workerUrl } = getCentralCloudflareConfig();
   if (!workerUrl) throw new Error('Cloudflare Worker URL не настроен.');
-  if (!_cfAdminToken) throw new Error('Требуется вход администратора ЕЦУЛ.');
+  if (!_cfAdminToken) throw new Error('ADMIN_CF_AUTH_REQUIRED: Требуется вход администратора ЕЦУЛ.');
   const headers = new Headers(init?.headers);
   headers.set('Authorization', `Bearer ${_cfAdminToken}`);
   if (!headers.has('Accept')) headers.set('Accept', 'application/json');
   if (init?.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
 
   const res = await fetch(`${workerUrl}${path}`, {
+    cache: 'no-store',
     ...init,
     headers,
   });
   if (res.status === 401) {
     logoutCentralCloudflareAdmin();
-    throw new Error('Сессия администратора истекла. Войдите снова.');
+    throw new Error('Сессия администратора ЕЦУЛ истекла. Введите пароль снова.');
   }
   if (!res.ok) {
     const errData = (await res.json().catch(() => ({}))) as { error?: string };
@@ -235,71 +294,120 @@ export async function fetchAdminCloudflareLicenses(): Promise<{ licenses: any[];
 }
 
 export async function postAdminCloudflareCreateLicense(payload: any): Promise<any> {
-  return cfAdminRequest('/api/admin/licenses', { method: 'POST', body: JSON.stringify(payload) });
+  const res = await cfAdminRequest('/api/admin/licenses', { method: 'POST', body: JSON.stringify(payload) });
+  notifyCloudflareAdminDataRefresh();
+  return res;
 }
 
 export async function postAdminCloudflareImportLicenses(licenses: any[]): Promise<any> {
-  return cfAdminRequest('/api/admin/licenses/import', { method: 'POST', body: JSON.stringify({ licenses }) });
+  const res = await cfAdminRequest('/api/admin/licenses/import', { method: 'POST', body: JSON.stringify({ licenses }) });
+  notifyCloudflareAdminDataRefresh();
+  return res;
 }
 
 export async function postAdminCloudflareBulkActive(hashes: string[], active: boolean): Promise<any> {
-  return cfAdminRequest('/api/admin/licenses/bulk-active', { method: 'POST', body: JSON.stringify({ hashes, active }) });
+  const res = await cfAdminRequest('/api/admin/licenses/bulk-active', {
+    method: 'POST',
+    body: JSON.stringify({ keyHashes: hashes, hashes, active }),
+  });
+  notifyCloudflareAdminDataRefresh();
+  return res;
 }
 
 export async function postAdminCloudflareBulkArchive(hashes: string[], archived: boolean): Promise<any> {
-  return cfAdminRequest('/api/admin/licenses/bulk-archive', { method: 'POST', body: JSON.stringify({ hashes, archived }) });
+  const res = await cfAdminRequest('/api/admin/licenses/bulk-archive', {
+    method: 'POST',
+    body: JSON.stringify({ keyHashes: hashes, hashes, archived }),
+  });
+  notifyCloudflareAdminDataRefresh();
+  return res;
 }
 
 export async function postAdminCloudflareBulkDelete(hashes: string[]): Promise<any> {
-  return cfAdminRequest('/api/admin/licenses/bulk-delete', { method: 'POST', body: JSON.stringify({ hashes }) });
+  const res = await cfAdminRequest('/api/admin/licenses/bulk-delete', {
+    method: 'POST',
+    body: JSON.stringify({ keyHashes: hashes, hashes }),
+  });
+  notifyCloudflareAdminDataRefresh();
+  return res;
 }
 
 export async function patchAdminCloudflareLicense(keyHash: string, payload: any): Promise<any> {
-  return cfAdminRequest(`/api/admin/licenses/${encodeURIComponent(keyHash)}`, {
+  const res = await cfAdminRequest(`/api/admin/licenses/${encodeURIComponent(keyHash)}`, {
     method: 'PATCH',
     body: JSON.stringify(payload),
   });
+  notifyCloudflareAdminDataRefresh();
+  notifyCloudflareLicenseUpdated(keyHash);
+  return res;
 }
 
 export async function postAdminCloudflareSetMasters(appId: string, hashes: string[]): Promise<any> {
-  return cfAdminRequest('/api/admin/masters', { method: 'POST', body: JSON.stringify({ appId, hashes }) });
+  const res = await cfAdminRequest('/api/admin/masters', { method: 'POST', body: JSON.stringify({ appId, hashes }) });
+  notifyCloudflareAdminDataRefresh();
+  return res;
 }
 
 export async function fetchAdminCloudflareChangeRequests(): Promise<any[]> {
-  const data = await cfAdminRequest<{ changeRequests?: any[] }>('/api/admin/change-requests');
-  return data.changeRequests || [];
+  const data = await cfAdminRequest<{ requests?: any[]; changeRequests?: any[] }>('/api/admin/change-requests');
+  return data.requests ?? data.changeRequests ?? [];
 }
 
-export async function patchAdminCloudflareChangeRequest(id: string, status: string, adminNote?: string): Promise<any> {
-  return cfAdminRequest(`/api/admin/change-requests/${encodeURIComponent(id)}`, {
+export async function patchAdminCloudflareChangeRequest(
+  id: string,
+  status: string,
+  adminNote?: string,
+  applyChanges = false
+): Promise<any> {
+  const mappedStatus = status === 'resolved' ? 'approved' : status;
+  const res = await cfAdminRequest(`/api/admin/change-requests/${encodeURIComponent(id)}`, {
     method: 'PATCH',
-    body: JSON.stringify({ status, adminNote }),
+    body: JSON.stringify({ status: mappedStatus, adminNote, applyChanges }),
   });
+  notifyCloudflareAdminDataRefresh();
+  return res;
 }
 
 export async function deleteAdminCloudflareChangeRequest(id: string): Promise<any> {
-  return cfAdminRequest(`/api/admin/change-requests/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  const res = await cfAdminRequest(`/api/admin/change-requests/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  notifyCloudflareAdminDataRefresh();
+  return res;
+}
+
+export async function fetchAdminCloudflareChangeLogs(): Promise<any[]> {
+  const data = await cfAdminRequest<{ logs?: any[] }>('/api/admin/change-logs');
+  return data.logs || [];
 }
 
 export async function postAdminCloudflareManualChangeLog(payload: any): Promise<any> {
-  return cfAdminRequest('/api/admin/change-logs', { method: 'POST', body: JSON.stringify(payload) });
+  const res = await cfAdminRequest('/api/admin/change-logs', { method: 'POST', body: JSON.stringify(payload) });
+  notifyCloudflareAdminDataRefresh();
+  return res;
+}
+
+export async function deleteAdminCloudflareChangeLog(id: string): Promise<any> {
+  const res = await cfAdminRequest(`/api/admin/change-logs/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  notifyCloudflareAdminDataRefresh();
+  return res;
 }
 
 export async function putAdminCloudflareCreatorContact(contact: any): Promise<any> {
-  return cfAdminRequest('/api/admin/settings/creator_contact', {
+  const res = await cfAdminRequest('/api/admin/settings/creator_contact', {
     method: 'PUT',
     body: JSON.stringify({ value: contact }),
   });
+  notifyCloudflareAdminDataRefresh();
+  return res;
 }
 
 export async function fetchPublicCloudflareCreatorContact(): Promise<any | null> {
   const { workerUrl } = getCentralCloudflareConfig();
   if (!workerUrl) return null;
   try {
-    const res = await fetch(`${workerUrl}/api/settings/public`);
+    const res = await fetch(`${workerUrl}/api/settings/public`, { cache: 'no-store' });
     if (!res.ok) return null;
-    const data = (await res.json()) as { creator_contact?: any };
-    return data?.creator_contact ?? null;
+    const data = (await res.json()) as { creatorContact?: any; creator_contact?: any };
+    return data?.creatorContact ?? data?.creator_contact ?? null;
   } catch {
     return null;
   }
@@ -316,6 +424,7 @@ async function fetchCloudflareLicenseDoc(keyHash: string): Promise<{
   }
   const res = await fetch(`${workerUrl}/api/licenses/${encodeURIComponent(keyHash)}`, {
     method: 'GET',
+    cache: 'no-store',
     headers: { Accept: 'application/json' },
   });
   if (res.status === 404) {
@@ -350,6 +459,9 @@ async function postCloudflareClientUpdate(
         body: JSON.stringify(payload),
       }
     );
+    if (res.ok) {
+      notifyCloudflareLicenseUpdated(keyHash);
+    }
     return res.ok;
   } catch {
     return false;
