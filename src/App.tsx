@@ -68,7 +68,6 @@ import {
   showBrowserChangeRequestNotification,
   subscribeAdminChangeRequestsCloud,
 } from './licensing';
-import { useEffect, useRef, useState } from 'react';
 
 const VALID_TGU_TABS: ReadonlySet<string> = new Set([
   'overview',
