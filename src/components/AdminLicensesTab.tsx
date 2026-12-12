@@ -192,7 +192,6 @@ import { AdminNotificationSettingsCard } from './AdminNotificationSettingsCard';
 import { AdminChangeRequestsPanel } from './AdminChangeRequestsPanel';
 import { AdminChangeHistoryPanel } from './AdminChangeHistoryPanel';
 import { AdminPermissionsModal } from './AdminPermissionsModal';
-import { useEffect, useState } from 'react';
 
 const ADMIN_SESSION_KEY = 'teplofiz_admin_unlocked_v1';
 
