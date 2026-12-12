@@ -40,6 +40,24 @@ export const DEFAULT_CREATOR_CONTACT: CreatorContactInfo = {
 const STORAGE_CONTACT_KEY = 'teplofiz_creator_contact_v1';
 const STORAGE_PRESETS_KEY = 'teplofiz_creator_presets_v1';
 const CONTACT_CHANGE_EVENT = 'teplofiz:creator-contact-changed';
+
+// CENTRAL_CREATOR_SETTINGS_CF_V1
+const CENTRAL_HUB_CONFIG_GLOB = import.meta.glob<{ default?: { workerUrl?: string } }>(
+  ['../central-hub-config.json', '../../central-hub-config.json', '/central-hub-config.json'],
+  { eager: true }
+);
+
+function getCentralHubWorkerUrl(): string {
+  for (const k of Object.keys(CENTRAL_HUB_CONFIG_GLOB)) {
+    const mod = CENTRAL_HUB_CONFIG_GLOB[k];
+    const candidate = mod && typeof mod === 'object' ? mod.default ?? (mod as unknown as { workerUrl?: string }) : null;
+    if (candidate && typeof candidate === 'object' && typeof candidate.workerUrl === 'string' && candidate.workerUrl.trim()) {
+      return candidate.workerUrl.trim().replace(/\/+$/, '');
+    }
+  }
+  return 'https://license-core-api.vladsinkevich4.workers.dev';
+}
+
 const FIRESTORE_SETTINGS_COL = 'app_settings';
 const FIRESTORE_CREATOR_DOC_ID = 'creator_contact';
 
@@ -294,6 +312,23 @@ export function subscribeCreatorContactChanges(cb: (info: CreatorContactInfo) =>
  * При успешном чтении кэширует результат в localStorage и уведомляет интерфейс.
  */
 export async function fetchCreatorContactFromCloud(): Promise<CreatorContactInfo | null> {
+  // CENTRAL_CF_CREATOR_FETCH_V1: чтение контактов автора из Единого Центра (Cloudflare Workers + D1)
+  const workerUrl = getCentralHubWorkerUrl();
+  if (workerUrl) {
+    try {
+      const res = await fetch(`${workerUrl}/api/settings/public`, { cache: 'no-store' });
+      if (res.ok) {
+        const data = (await res.json()) as { creatorContact?: Partial<CreatorContactInfo>; creator_contact?: Partial<CreatorContactInfo> };
+        const contactObj = data?.creatorContact || data?.creator_contact;
+        if (contactObj) {
+          const sanitized = saveLocalCreatorContact(contactObj);
+          return sanitized;
+        }
+      }
+    } catch {
+      // fallback to Firestore
+    }
+  }
   if (!db) return null;
   const path = `${FIRESTORE_SETTINGS_COL}/${FIRESTORE_CREATOR_DOC_ID}`;
   try {
@@ -327,6 +362,19 @@ export interface SaveCreatorContactResult {
 export async function saveCreatorContactWithSync(
   input: Partial<CreatorContactInfo>
 ): Promise<SaveCreatorContactResult> {
+  // CENTRAL_CF_CREATOR_SAVE_V1: сохранение контактов автора в ЕЦУЛ через Cloudflare D1
+  const workerUrl = getCentralHubWorkerUrl();
+  if (workerUrl && typeof window !== 'undefined') {
+    try {
+      const { isCloudflareAdminSignedIn, putAdminCloudflareCreatorContact } = await import('./firebaseLicense');
+      if (typeof isCloudflareAdminSignedIn === 'function' && isCloudflareAdminSignedIn()) {
+        await putAdminCloudflareCreatorContact(contact);
+        return { contact, cloudSynced: true };
+      }
+    } catch {
+      // fallback to Firestore
+    }
+  }
   const contact = saveLocalCreatorContact(input);
 
   const currentUser = auth?.currentUser ?? null;
@@ -362,3 +410,23 @@ export async function saveCreatorContactWithSync(
     return { contact, cloudSynced: false, cloudError: message };
   }
 }
+
+// CENTRAL_CREATOR_AUTO_REFRESH_V1: периодическое авто-обновление контактов автора во всех клиентских приложениях
+export function subscribeCreatorContactAutoRefresh(): () => void {
+  if (typeof window === 'undefined') return () => {};
+  void fetchCreatorContactFromCloud();
+  const timer = window.setInterval(() => {
+    void fetchCreatorContactFromCloud();
+  }, 30000);
+  const handleFocus = () => {
+    void fetchCreatorContactFromCloud();
+  };
+  window.addEventListener('focus', handleFocus);
+  window.addEventListener('cf_hub_admin_data_refresh', handleFocus);
+  return () => {
+    window.clearInterval(timer);
+    window.removeEventListener('focus', handleFocus);
+    window.removeEventListener('cf_hub_admin_data_refresh', handleFocus);
+  };
+}
+// END_CENTRAL_CREATOR_AUTO_REFRESH_V1
