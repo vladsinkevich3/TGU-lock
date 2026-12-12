@@ -42,6 +42,7 @@ import {
 import { validateLicenseContacts } from './contacts';
 import { dispatchPublicChangeRequestNotifications } from './notifications';
 import type { ChangeRequestItem, ChangeRequestRecord, ChangeRequestStatus } from './types';
+import { getCentralCloudflareConfig, isCloudflareAdminSignedIn, fetchAdminCloudflareChangeRequests, buildClientChangeRequestFromCloudflare, patchAdminCloudflareChangeRequest, deleteAdminCloudflareChangeRequest, subscribeCloudflareAdminDataChanges } from '../logic/firebaseLicense';
 
 
 // CENTRAL_CF_TGU_CR_V1
@@ -294,8 +295,49 @@ export async function submitChangeRequest(
   if (cleanKeyPreview) payload.keyPreview = cleanKeyPreview;
 
   // CENTRAL_TGU_AUTO_APPROVE_V1
+  const _tguCleanChanges = (Array.isArray(cleanRequestedChanges) ? cleanRequestedChanges : []).map((c: any) => ({
+    ...c,
+    isCustomProposal: Boolean(c?.isCustomProposal || c?.fieldKey === 'custom'),
+  }));
+  const _tguHasCustomProposal = _tguCleanChanges.some(
+    (c: any) => Boolean(c?.isCustomProposal) || c?.fieldKey === 'custom'
+  );
+  const _tguWantsUnlock = _tguCleanChanges.some(
+    (c: any) => c?.fieldKey === 'unlock' || c?.fieldKey === 'unlockEconomics'
+  );
+  const _tguWorkerUrl = getTguCentralWorkerUrl();
+  if (_tguWorkerUrl) {
+    try {
+      const cfRes = await fetch(`${_tguWorkerUrl}/api/change-requests`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({
+          ...payload,
+          id,
+          appId: 'tgu',
+          keyHash: validKeyHash || payload.keyHash || null,
+          requestedCalculations: ['tgu_1'],
+          requestedChanges: _tguCleanChanges,
+          createdAt: new Date().toISOString(),
+        }),
+      });
+      if (cfRes.ok) {
+        const cfJson = (await cfRes.json().catch(() => ({}))) as { id?: string; status?: string; autoApproved?: boolean };
+        if ((cfJson.status === 'approved' || cfJson.autoApproved) && validKeyHash && typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('cf_hub_license_updated', { detail: { keyHash: validKeyHash } }));
+        }
+        return {
+          syncedToCloud: true,
+          id: cfJson.id || id,
+          status: cfJson.status === 'approved' ? 'resolved' : 'new',
+        };
+      }
+    } catch {
+      // fallback to Firestore if available
+    }
+  }
   let isAutoApproved = false;
-  if (validKeyHash) {
+  if (validKeyHash && db && !_tguHasCustomProposal) {
     try {
       const licSnap = await getDoc(doc(db, 'licenses', validKeyHash));
       if (licSnap.exists()) {
@@ -318,12 +360,7 @@ export async function submitChangeRequest(
   }
   try {
     await setDoc(doc(db, CHANGE_REQUESTS_COL, id), payload);
-    if (
-      isAutoApproved &&
-      validKeyHash &&
-      (cleanRequestedChanges.length === 0 ||
-        cleanRequestedChanges.some((c) => c.fieldKey !== 'permissions'))
-    ) {
+    if (isAutoApproved && validKeyHash && _tguWantsUnlock) {
       try {
         await updateDoc(doc(db, 'licenses', validKeyHash), {
           locked: false,
@@ -334,6 +371,7 @@ export async function submitChangeRequest(
         // ignore unlock failure
       }
     }
+  // END_CENTRAL_TGU_AUTO_APPROVE_V1
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `${CHANGE_REQUESTS_COL}/${id}`);
   }
@@ -484,6 +522,14 @@ export async function updateChangeRequestStatusCloud(
   status: ChangeRequestStatus,
   adminComment = ''
 ): Promise<void> {
+  // CENTRAL_CF_TGU_ADMIN_RESOLVE_CR_V1
+  if (getCentralCloudflareConfig().workerUrl && isCloudflareAdminSignedIn()) {
+    const st = String(status || 'approved');
+    const apply = st === 'approved' || st === 'resolved';
+    await patchAdminCloudflareChangeRequest(id, st, typeof adminComment === 'string' ? adminComment : undefined, apply);
+    return;
+  }
+  // END_CENTRAL_CF_TGU_ADMIN_RESOLVE_CR_V1
   if (!db || !auth || !isSignedInAdmin(auth.currentUser)) {
     throw new Error('Требуется вход администратора.');
   }
@@ -509,6 +555,12 @@ export async function updateChangeRequestStatusCloud(
 }
 
 export async function deleteChangeRequestCloud(id: string): Promise<void> {
+  // CENTRAL_CF_TGU_ADMIN_DEL_CR_V1
+  if (getCentralCloudflareConfig().workerUrl && isCloudflareAdminSignedIn()) {
+    await deleteAdminCloudflareChangeRequest(id);
+    return;
+  }
+  // END_CENTRAL_CF_TGU_ADMIN_DEL_CR_V1
   if (!db || !auth || !isSignedInAdmin(auth.currentUser)) {
     throw new Error('Требуется вход администратора.');
   }
