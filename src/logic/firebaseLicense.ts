@@ -110,7 +110,7 @@ const KNOWN_LEGACY_KEY_HASHES = new Set<string>([
   'a85f04f1a20ae6e8158bcbb4e0e66416025ed594c36f93f13dcd9afcaca8ac64', '112863d63d6329df7371829b3e7a4124a3bff1150d2262518021a6cc84fe6153', '4ca58add106d5624fd35f406a8089ec3270edc670a63e32bb0a5fb8504f9ac0e', '107183db1be81fc5adf4e5cab5fb8de63d0f6988021eef3a4ef7975ca9a66bd2', '78ac77a7893b9085eeffb7aa193ca086c6a73e40a45157d021200ae9353ecea9', 'b40c1eb7605c5d0a94f2e691c7c51d62f5872c4ec06d1fd99969f140574a22a4', 'f4857b37a8ea8fe02522d8849d99d59a05ed979aa67be2c3759d3e46d33b9364', '2dde03b66fef166308bf3ab5bc20bfc3ee030ec70454876eb7fe02074cf1e296',
 ]);
 
-function getCentralCloudflareConfig(): { workerUrl: string; hybridLegacySupport: boolean } {
+export function getCentralCloudflareConfig(): { workerUrl: string; hybridLegacySupport: boolean } {
   let cfg: CentralHubJsonConfig | null = null;
   for (const key of Object.keys(CENTRAL_HUB_CONFIG_GLOB)) {
     const mod = CENTRAL_HUB_CONFIG_GLOB[key];
@@ -149,9 +149,16 @@ const CF_ADMIN_TOKEN_STORAGE_KEY = 'cf_hub_admin_token_v1';
 let _cfAdminToken: string | null = (() => {
   try {
     if (typeof window !== 'undefined') {
-      const qToken = new URLSearchParams(window.location.search).get('adminToken');
+      const urlObj = new URL(window.location.href);
+      const qToken = urlObj.searchParams.get('adminToken');
       if (qToken) {
         sessionStorage.setItem(CF_ADMIN_TOKEN_STORAGE_KEY, qToken);
+        urlObj.searchParams.delete('adminToken');
+        try {
+          window.history.replaceState(null, '', urlObj.toString());
+        } catch {
+          // ignore history errors
+        }
         return qToken;
       }
     }
@@ -171,6 +178,27 @@ export function isCloudflareAdminSignedIn(): boolean {
 
 export function getCloudflareAdminToken(): string | null {
   return _cfAdminToken;
+}
+
+export function storeCloudflareAdminToken(token: string): void {
+  const clean = token.trim();
+  _cfAdminToken = clean || null;
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      if (clean) sessionStorage.setItem(CF_ADMIN_TOKEN_STORAGE_KEY, clean);
+      else sessionStorage.removeItem(CF_ADMIN_TOKEN_STORAGE_KEY);
+    }
+  } catch {
+    // ignore
+  }
+  _cfAdminListeners.forEach((fn) => {
+    try {
+      fn(Boolean(_cfAdminToken));
+    } catch {
+      // ignore
+    }
+  });
+  if (clean) notifyCloudflareAdminDataRefresh();
 }
 
 export function subscribeCloudflareAdminSession(cb: (signedIn: boolean) => void): () => void {
@@ -214,6 +242,21 @@ export function notifyCloudflareLicenseUpdated(keyHash?: string): void {
   }
 }
 
+export function subscribeCloudflareLicenseUpdated(
+  keyHash: string | null | undefined,
+  cb: () => void
+): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const handler = (ev: Event) => {
+    const customEv = ev as CustomEvent<{ keyHash?: string }>;
+    if (!keyHash || !customEv.detail?.keyHash || customEv.detail.keyHash === keyHash) {
+      cb();
+    }
+  };
+  window.addEventListener('cf_hub_license_updated', handler);
+  return () => window.removeEventListener('cf_hub_license_updated', handler);
+}
+
 export async function loginCentralCloudflareAdmin(
   password: string
 ): Promise<{ success: boolean; message?: string }> {
@@ -231,49 +274,23 @@ export async function loginCentralCloudflareAdmin(
     }
     const data = (await res.json()) as { token?: string };
     if (data?.token) {
-      _cfAdminToken = data.token;
-      try {
-        if (typeof sessionStorage !== 'undefined') {
-          sessionStorage.setItem(CF_ADMIN_TOKEN_STORAGE_KEY, data.token);
-        }
-      } catch {
-        // ignore
-      }
-      _cfAdminListeners.forEach((fn) => {
-        try {
-          fn(true);
-        } catch {
-          // ignore
-        }
-      });
-      notifyCloudflareAdminDataRefresh();
+      storeCloudflareAdminToken(data.token);
       return { success: true };
     }
     return { success: false, message: 'Токен администратора не получен.' };
   } catch (e) {
     return {
       success: false,
-      message: e instanceof Error ? e.message : 'Ошибка сети при подключении к ЕЦУЛ.',
+      message:
+        e instanceof Error && !e.message.includes('Failed to fetch')
+          ? e.message
+          : 'Ошибка сети при подключении к серверу ЕЦУЛ (Cloudflare Worker).',
     };
   }
 }
 
 export function logoutCentralCloudflareAdmin(): void {
-  _cfAdminToken = null;
-  try {
-    if (typeof sessionStorage !== 'undefined') {
-      sessionStorage.removeItem(CF_ADMIN_TOKEN_STORAGE_KEY);
-    }
-  } catch {
-    // ignore
-  }
-  _cfAdminListeners.forEach((fn) => {
-    try {
-      fn(false);
-    } catch {
-      // ignore
-    }
-  });
+  storeCloudflareAdminToken('');
 }
 
 export async function cfAdminRequest<T>(path: string, init?: RequestInit): Promise<T> {
@@ -285,20 +302,130 @@ export async function cfAdminRequest<T>(path: string, init?: RequestInit): Promi
   if (!headers.has('Accept')) headers.set('Accept', 'application/json');
   if (init?.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
 
-  const res = await fetch(`${workerUrl}${path}`, {
-    cache: 'no-store',
-    ...init,
-    headers,
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${workerUrl}${path}`, {
+      cache: 'no-store',
+      ...init,
+      headers,
+    });
+  } catch {
+    throw new Error('Ошибка сети при подключении к серверу ЕЦУЛ (Cloudflare Worker).');
+  }
   if (res.status === 401) {
     logoutCentralCloudflareAdmin();
-    throw new Error('Сессия администратора ЕЦУЛ истекла. Введите пароль снова.');
+    throw new Error('ADMIN_CF_AUTH_REQUIRED: Сессия администратора ЕЦУЛ истекла. Введите пароль снова.');
   }
   if (!res.ok) {
     const errData = (await res.json().catch(() => ({}))) as { error?: string };
     throw new Error(errData?.error || `HTTP ${res.status}: Ошибка операции ЕЦУЛ`);
   }
   return res.json() as Promise<T>;
+}
+
+export function buildManagedLicenseFromCloudflare(
+  raw: Record<string, unknown>,
+  fallbackAppId = 'thermophysics'
+): any {
+  const keyHash = String(raw.keyHash || raw.key_hash || '');
+  const masterApps = Array.isArray(raw.masterApps) ? raw.masterApps : [];
+  const enabledCalculations =
+    raw.enabledCalculations && typeof raw.enabledCalculations === 'object'
+      ? raw.enabledCalculations
+      : {};
+  const scopeRaw = raw.scope === 'basement' ? 'basement' : 'cipher';
+  const subjectRaw =
+    typeof raw.subject === 'string' && raw.subject
+      ? raw.subject
+      : fallbackAppId === 'ecology'
+      ? 'ecology'
+      : fallbackAppId === 'tgu'
+      ? 'tgu'
+      : 'teplofiz';
+  return {
+    keyHash,
+    keyCode: String(raw.keyCode || raw.key_code || `${keyHash.slice(0, 12).toUpperCase()}...`),
+    ownerName: String(raw.ownerName || raw.owner_name || 'Пользователь'),
+    telegram: typeof raw.telegram === 'string' ? raw.telegram : '',
+    phone: typeof raw.phone === 'string' ? raw.phone : '',
+    scope: scopeRaw,
+    subject: subjectRaw,
+    pairId: String(raw.pairId || raw.pair_id || keyHash.slice(0, 12)),
+    active: raw.active !== false && raw.active !== 0,
+    activated: Boolean(raw.activated),
+    activatedAt: raw.activatedAt ?? raw.activated_at ?? null,
+    locked: Boolean(raw.locked),
+    lockedAt: raw.lockedAt ?? raw.locked_at ?? null,
+    rawCipherPreview: String(raw.rawCipherPreview || raw.raw_cipher_preview || ''),
+    cipherSnapshot: raw.cipherSnapshot ?? raw.cipher_snapshot ?? null,
+    basementOverrides: raw.basementOverrides ?? raw.basement_overrides ?? null,
+    notes: typeof raw.notes === 'string' ? raw.notes : '',
+    isBuiltIn: Boolean(raw.isBuiltIn ?? raw.is_built_in),
+    archived: Boolean(raw.archived),
+    isMaster: Boolean(raw.isMaster) || masterApps.length > 0,
+    masterApps,
+    enabledCalculations,
+    autoApproveChangeRequests: Boolean(
+      raw.autoApproveChangeRequests ?? raw.auto_approve_change_requests
+    ),
+    lastAppId:
+      typeof (raw.lastAppId ?? raw.last_app_id) === 'string'
+        ? String(raw.lastAppId ?? raw.last_app_id)
+        : null,
+    adminRevision: Number(raw.adminRevision ?? raw.admin_revision ?? 0),
+    auditLog: Array.isArray(raw.auditLog) ? raw.auditLog : [],
+    createdAt: raw.createdAt ?? raw.created_at ?? null,
+    updatedAt: raw.updatedAt ?? raw.updated_at ?? null,
+    source: 'cloud',
+  };
+}
+
+export function buildClientChangeRequestFromCloudflare(raw: Record<string, unknown>): any {
+  const statusRaw = String(raw.status || 'pending');
+  const changesArr = Array.isArray(raw.requestedChanges)
+    ? raw.requestedChanges
+    : Array.isArray(raw.changes)
+    ? raw.changes
+    : [];
+  const mappedChanges = changesArr.map((c: any) => ({
+    fieldKey: String(c?.fieldKey || 'custom'),
+    fieldLabel: String(c?.fieldLabel || 'Параметр'),
+    currentValue: String(c?.currentValue || ''),
+    requestedValue: String(c?.targetValue ?? c?.requestedValue ?? ''),
+    targetValue: String(c?.targetValue ?? c?.requestedValue ?? ''),
+    isCustomProposal: Boolean(c?.isCustomProposal || c?.fieldKey === 'custom'),
+  }));
+  return {
+    id: String(raw.id || ''),
+    appId: String(raw.appId || raw.app_id || 'thermophysics'),
+    scope: raw.scope === 'basement' ? 'basement' : 'cipher',
+    pairId: raw.pairId ?? raw.pair_id ?? null,
+    keyHash: raw.keyHash ?? raw.key_hash ?? null,
+    keyPreview: raw.keyPreview ?? raw.key_preview ?? null,
+    requesterName: String(raw.requesterName || raw.requester_name || 'Пользователь'),
+    requesterContact: String(
+      raw.requesterContact ||
+        [raw.telegram, raw.phone].filter(Boolean).join(' · ') ||
+        ''
+    ),
+    telegram: String(raw.telegram || ''),
+    phone: String(raw.phone || ''),
+    comment: String(raw.message || raw.comment || ''),
+    message: String(raw.message || raw.comment || ''),
+    requestedCalculations: Array.isArray(raw.requestedCalculations) ? raw.requestedCalculations : [],
+    requestedChanges: mappedChanges,
+    changes: mappedChanges,
+    status: statusRaw,
+    autoApproved: Boolean(raw.autoApproved),
+    adminComment: typeof raw.adminNote === 'string' ? raw.adminNote : String(raw.adminComment || ''),
+    adminNote: typeof raw.adminNote === 'string' ? raw.adminNote : String(raw.adminComment || ''),
+    resolvedBy: raw.reviewedBy ?? raw.resolvedBy ?? undefined,
+    reviewedBy: raw.reviewedBy ?? raw.resolvedBy ?? undefined,
+    resolvedAt: raw.reviewedAt ?? raw.resolvedAt ?? null,
+    reviewedAt: raw.reviewedAt ?? raw.resolvedAt ?? null,
+    createdAt: raw.createdAt ?? raw.created_at ?? new Date().toISOString(),
+    source: 'cloud',
+  };
 }
 
 // Административные функции для работы с D1 напрямую из клиентских приложений
@@ -435,11 +562,16 @@ async function fetchCloudflareLicenseDoc(keyHash: string): Promise<{
   if (!workerUrl) {
     return { configured: false, exists: false, license: null };
   }
-  const res = await fetch(`${workerUrl}/api/licenses/${encodeURIComponent(keyHash)}`, {
-    method: 'GET',
-    cache: 'no-store',
-    headers: { Accept: 'application/json' },
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${workerUrl}/api/licenses/${encodeURIComponent(keyHash)}`, {
+      method: 'GET',
+      cache: 'no-store',
+      headers: { Accept: 'application/json' },
+    });
+  } catch {
+    throw new Error('Ошибка сети при обращении к ЕЦУЛ (Cloudflare Worker).');
+  }
   if (res.status === 404) {
     return { configured: true, exists: false, license: null };
   }
@@ -493,11 +625,16 @@ async function postCloudflareChangeRequest(
 }> {
   const { workerUrl } = getCentralCloudflareConfig();
   if (!workerUrl) return { configured: false, ok: false };
-  const res = await fetch(`${workerUrl}/api/change-requests`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: JSON.stringify(payload),
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${workerUrl}/api/change-requests`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  } catch {
+    return { configured: true, ok: false };
+  }
   if (!res.ok) {
     return { configured: true, ok: false };
   }
@@ -646,6 +783,36 @@ export async function activateLicenseWithCloud(
   const _cfCfg = getCentralCloudflareConfig();
   let _cfSnap: { exists: () => boolean; data: () => CloudLicenseStateDoc } | null = null;
   let _cfOnline = false;
+  let _cfError: string | null = null;
+  if (_cfCfg.workerUrl) {
+    try {
+      const _cfRes = await fetchCloudflareLicenseDoc(keyHash);
+      if (_cfRes.configured) {
+        if (_cfRes.exists && _cfRes.license) {
+          _cfOnline = true;
+          _cfSnap = {
+            exists: () => true,
+            data: () => _cfRes.license as unknown as CloudLicenseStateDoc,
+          };
+        } else {
+          if (_cfCfg.hybridLegacySupport) {
+            const _legacyAttempt = await activateLicenseLocal(scope, trimmed, expectedSubject);
+            if (_legacyAttempt.success) return _legacyAttempt;
+          }
+          return {
+            success: false,
+            message: 'Ключ не найден в Едином Центре Лицензий (Cloudflare D1). Проверьте правильность ввода.',
+          };
+        }
+      }
+    } catch (cfErr) {
+      _cfError = cfErr instanceof Error ? cfErr.message : 'Ошибка сети';
+      console.warn('[Cloudflare D1] Ошибка сети при проверке ключа:', cfErr);
+    }
+  }
+  const _cfCfg = getCentralCloudflareConfig();
+  let _cfSnap: { exists: () => boolean; data: () => CloudLicenseStateDoc } | null = null;
+  let _cfOnline = false;
   if (_cfCfg.workerUrl) {
     try {
       const _cfRes = await fetchCloudflareLicenseDoc(keyHash);
@@ -681,12 +848,12 @@ export async function activateLicenseWithCloud(
   if (db && /^[a-f0-9]{64}$/.test(keyHash)) {
     const docPath = `${LICENSES_COL}/${keyHash}`;
     try {
-      const snap = await Promise.race([
+      const snap = _cfSnap ?? (db ? await Promise.race([
         getDoc(doc(db, LICENSES_COL, keyHash)),
         new Promise<never>((_, reject) =>
           window.setTimeout(() => reject(new Error('firestore-timeout')), 3500)
         ),
-      ]);
+      ]) : { exists: () => false, data: () => ({} as CloudLicenseStateDoc) });
 
       if (!snap.exists()) {
         return {
@@ -812,11 +979,15 @@ export async function activateLicenseWithCloud(
         // Отмечаем первую активацию в Firestore
         if (!data.activated) {
           try {
-            await updateDoc(doc(db, LICENSES_COL, keyHash), {
+            if (_cfOnline) {
+          await postCloudflareClientUpdate(keyHash, { activated: true, lastAppId: 'tgu' });
+        } else if (db) {
+          await updateDoc(doc(db, LICENSES_COL, keyHash), {
               activated: true,
               activatedAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
             });
+        }
           } catch (updErr) {
             console.warn('Не удалось отметить activated в Firestore:', updErr);
           }
@@ -980,6 +1151,12 @@ export async function activateLicenseWithCloud(
       }
     } catch (err) {
       const { isOffline } = isPermissionOrOfflineError(err);
+      if (_cfCfg.workerUrl && !_cfSnap) {
+        return {
+          success: false,
+          message: _cfError ? `Не удалось связаться с ЕЦУЛ: ${_cfError}` : 'Ключ не найден в Едином Центре Лицензий. Проверьте правильность ввода.',
+        };
+      }
       const localAttempt = getSavedKeySnapshot(keyHash)
         ? await activateLicenseLocal(scope, trimmed, expectedSubject)
         : ({
@@ -1021,20 +1198,6 @@ export async function syncLockToCloud<T>(
   const keyHash = session.keyHash;
   const cleanSnapshot = stripUndefinedDeep(snapshot);
   const safePreview = (rawCipherPreview || '').slice(0, 200);
-
-  // CENTRAL_CF_CLIENT_UPDATE_V1: сохранение блокировки расчёта в Cloudflare D1
-  const _cfSyncCfg = getCentralCloudflareConfig();
-  if (_cfSyncCfg.workerUrl && keyHash) {
-    const cfPayload: Record<string, unknown> = {
-      locked: true,
-      rawCipherPreview: safePreview,
-      ...(scope === 'cipher'
-        ? { cipherSnapshot: cleanSnapshot }
-        : { basementOverrides: cleanSnapshot }),
-    };
-    const cfOk = await postCloudflareClientUpdate(keyHash, cfPayload);
-    if (cfOk || !db) return;
-  }
 
   const performWrite = async () => {
     if (!db) return;
@@ -1491,6 +1654,37 @@ export function subscribeAdminCloudLicenses(
   onData: (records: ManagedLicenseRecord[]) => void,
   onError: (err: Error) => void
 ): () => void {
+  // CENTRAL_CF_ADMIN_SUB_LICENSES_V2
+  if (getCentralCloudflareConfig().workerUrl) {
+    if (!isCloudflareAdminSignedIn()) {
+      if (!db || !auth || !isSignedInAdmin(auth.currentUser)) {
+        onError(new Error('ADMIN_CF_AUTH_REQUIRED: Подключитесь к ЕЦУЛ с паролем администратора.'));
+        return () => {};
+      }
+    } else {
+      let disposed = false;
+      const loadFromCf = async () => {
+        if (disposed || !isCloudflareAdminSignedIn()) return;
+        try {
+          const res = await fetchAdminCloudflareLicenses();
+          if (disposed) return;
+          const rows = Array.isArray(res?.licenses) ? res.licenses : [];
+          onData(rows.map((r: any) => buildManagedLicenseFromCloudflare(r, 'tgu')));
+        } catch (err) {
+          if (!disposed) onError(err instanceof Error ? err : new Error(String(err)));
+        }
+      };
+      void loadFromCf();
+      const timer = typeof window !== 'undefined' ? window.setInterval(() => void loadFromCf(), 20000) : 0;
+      const unsubRefresh = subscribeCloudflareAdminDataChanges(() => void loadFromCf());
+      return () => {
+        disposed = true;
+        if (timer && typeof window !== 'undefined') window.clearInterval(timer);
+        unsubRefresh();
+      };
+    }
+  }
+  // END_CENTRAL_CF_ADMIN_SUB_LICENSES_V2
   if (!db || !auth || !isSignedInAdmin(auth.currentUser)) {
     return () => {};
   }
@@ -1538,6 +1732,22 @@ export function subscribeAdminCloudLicenses(
 export async function createUnifiedLicenseCloud(
   params: CreateUnifiedLicenseParams
 ): Promise<{
+  // CENTRAL_CF_ADMIN_CREATE_V2
+  if (getCentralCloudflareConfig().workerUrl && isCloudflareAdminSignedIn()) {
+    const payload = typeof params === 'object' && params !== null
+      ? { subject: 'tgu', ...params }
+      : { ownerName: String(params || 'Пользователь'),   subject: 'tgu' };
+    const res = await postAdminCloudflareCreateLicense(payload);
+    return {
+      ...res,
+      cipherCode: res?.keyCode,
+      basementCode: res?.keyCode,
+      keyCode: res?.keyCode,
+      keyHash: res?.keyHash,
+      pairId: res?.pairId,
+    };
+  }
+  // END_CENTRAL_CF_ADMIN_CREATE_V2
   keyCode: string;
   keyHash: string;
   pairId: string;
@@ -1649,7 +1859,24 @@ export async function createLicensePairCloud(
   ownerName: string,
   notes = '',
   subject: LicenseSubject = CURRENT_APP_SUBJECT
-): Promise<{ cipherCode: string; basementCode?: string; pairId: string; subject: LicenseSubject }> {
+): Promise<{
+  // CENTRAL_CF_ADMIN_CREATE_V2
+  if (getCentralCloudflareConfig().workerUrl && isCloudflareAdminSignedIn()) {
+    const payload = typeof ownerName === 'object' && ownerName !== null
+      ? { subject: 'tgu', ...ownerName }
+      : { ownerName: String(ownerName || 'Пользователь'), scope: notes, notes: subject, subject: 'tgu' };
+    const res = await postAdminCloudflareCreateLicense(payload);
+    return {
+      ...res,
+      cipherCode: res?.keyCode,
+      basementCode: res?.keyCode,
+      keyCode: res?.keyCode,
+      keyHash: res?.keyHash,
+      pairId: res?.pairId,
+    };
+  }
+  // END_CENTRAL_CF_ADMIN_CREATE_V2
+ cipherCode: string; basementCode?: string; pairId: string; subject: LicenseSubject }> {
   const uid = requireCloudAdminUid();
   if (!db) throw new Error('Firestore не инициализирован.');
 
@@ -1817,6 +2044,12 @@ export async function setLicensesActiveCloud(
   keyHashes: string[],
   active: boolean
 ): Promise<void> {
+  // CENTRAL_CF_ADMIN_ACTIVE_V2
+  if (getCentralCloudflareConfig().workerUrl && isCloudflareAdminSignedIn()) {
+    if (Array.isArray(keyHashes) && keyHashes.length > 0) await postAdminCloudflareBulkActive(keyHashes, Boolean(active));
+    return;
+  }
+  // END_CENTRAL_CF_ADMIN_ACTIVE_V2
   requireCloudAdminUid();
   if (!db || keyHashes.length === 0) return;
 
@@ -1846,6 +2079,12 @@ export async function setLicensesArchivedCloud(
   keyHashes: string[],
   archived: boolean
 ): Promise<void> {
+  // CENTRAL_CF_ADMIN_ARCHIVE_V2
+  if (getCentralCloudflareConfig().workerUrl && isCloudflareAdminSignedIn()) {
+    if (Array.isArray(keyHashes) && keyHashes.length > 0) await postAdminCloudflareBulkArchive(keyHashes, Boolean(archived));
+    return;
+  }
+  // END_CENTRAL_CF_ADMIN_ARCHIVE_V2
   requireCloudAdminUid();
   if (!db || keyHashes.length === 0) return;
 
@@ -1880,6 +2119,13 @@ export async function updateLicensePermissionsAndContactsCloud(
     allowedModules?: Partial<AllowedModulesMap>;
   }
 ): Promise<void> {
+  // CENTRAL_CF_ADMIN_META_V2
+  if (getCentralCloudflareConfig().workerUrl && isCloudflareAdminSignedIn()) {
+    const obj = typeof params === 'object' && params !== null ? params : { ownerName: params };
+    await patchAdminCloudflareLicense(keyHash, obj);
+    return;
+  }
+  // END_CENTRAL_CF_ADMIN_META_V2
   requireCloudAdminUid();
   if (!db) return;
 
@@ -1934,6 +2180,12 @@ export async function updateLicenseCalculationsCloud(
   enabledCalculations: EnabledCalculationsMap,
   rawAllowedModules?: Partial<AllowedModulesMap>
 ): Promise<void> {
+  // CENTRAL_CF_ADMIN_CALCS_V2
+  if (getCentralCloudflareConfig().workerUrl && isCloudflareAdminSignedIn()) {
+    await patchAdminCloudflareLicense(keyHash, { enabledCalculations: enabledCalculations });
+    return;
+  }
+  // END_CENTRAL_CF_ADMIN_CALCS_V2
   requireCloudAdminUid();
   if (!db) return;
 
@@ -1974,6 +2226,12 @@ export async function setMasterKeysForAppCloud(
   appId: AppId,
   targetKeyHashes: string[]
 ): Promise<void> {
+  // CENTRAL_CF_ADMIN_MASTERS_V2
+  if (getCentralCloudflareConfig().workerUrl && isCloudflareAdminSignedIn()) {
+    await postAdminCloudflareSetMasters(appId, Array.isArray(targetKeyHashes) ? targetKeyHashes : []);
+    return;
+  }
+  // END_CENTRAL_CF_ADMIN_MASTERS_V2
   requireCloudAdminUid();
   if (!db) return;
 
@@ -2075,6 +2333,18 @@ export async function toggleMasterKeyForAppCloud(
   appId: AppId,
   makeMaster: boolean
 ): Promise<void> {
+  // CENTRAL_CF_ADMIN_TOGGLE_MASTER_V2
+  if (getCentralCloudflareConfig().workerUrl && isCloudflareAdminSignedIn()) {
+    const curForApp = (Array.isArray(allRecords) ? allRecords : [])
+      .filter((r: any) => Array.isArray(r?.masterApps) ? r.masterApps.includes(appId) : Boolean(r?.isMaster))
+      .map((r: any) => r.keyHash);
+    const nextHashes = makeMaster
+      ? Array.from(new Set([...curForApp, targetKeyHash]))
+      : curForApp.filter((h: string) => h !== targetKeyHash);
+    await postAdminCloudflareSetMasters(appId, nextHashes);
+    return;
+  }
+  // END_CENTRAL_CF_ADMIN_TOGGLE_MASTER_V2
   const target = allRecords.find((r) => r.keyHash === targetKeyHash);
   if (!target) throw new Error('Ключ не найден.');
 
@@ -2124,6 +2394,15 @@ export async function setMasterPairCloud(
   targetPairId: string | null,
   subject: LicenseSubject = CURRENT_APP_SUBJECT
 ): Promise<void> {
+  // CENTRAL_CF_ADMIN_MASTER_PAIR_V2
+  if (getCentralCloudflareConfig().workerUrl && isCloudflareAdminSignedIn()) {
+    await patchAdminCloudflareLicense(allRecords, {
+      isMaster: Boolean(targetPairId),
+      masterApps: targetPairId ? ['tgu'] : [],
+    });
+    return;
+  }
+  // END_CENTRAL_CF_ADMIN_MASTER_PAIR_V2
   const appId = subjectToAppId(subject);
   const targetHashes = targetPairId
     ? allRecords
@@ -2141,6 +2420,13 @@ export async function updateLicenseOwnerCloud(
   telegram?: string,
   phone?: string
 ): Promise<void> {
+  // CENTRAL_CF_ADMIN_META_V2
+  if (getCentralCloudflareConfig().workerUrl && isCloudflareAdminSignedIn()) {
+    const obj = typeof ownerName === 'object' && ownerName !== null ? ownerName : { ownerName: ownerName };
+    await patchAdminCloudflareLicense(keyHash, obj);
+    return;
+  }
+  // END_CENTRAL_CF_ADMIN_META_V2
   requireCloudAdminUid();
   if (!db) return;
 
@@ -2183,16 +2469,20 @@ export async function updateLicenseParamsCloud(
   // CENTRAL_CF_PARAMS_UPDATE_V1
   if (getCentralCloudflareConfig().workerUrl && keyHash) {
     const rawObj = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
-    const cfPayload: Record<string, unknown> = {};
+    const cfPayload: Record<string, unknown> = { lastAppId: 'tgu' };
     if ('locked' in rawObj) cfPayload.locked = Boolean(rawObj.locked);
     if ('rawCipherPreview' in rawObj) cfPayload.rawCipherPreview = rawObj.rawCipherPreview;
     if ('cipherSnapshot' in rawObj) cfPayload.cipherSnapshot = rawObj.cipherSnapshot;
     if ('basementOverrides' in rawObj) cfPayload.basementOverrides = rawObj.basementOverrides;
-    if (Object.keys(cfPayload).length > 0) {
-      const cfOk = await postCloudflareClientUpdate(keyHash, cfPayload);
-      if (cfOk || !db) return;
+    if ('actionLabel' in rawObj) cfPayload.actionLabel = rawObj.actionLabel;
+    if ('details' in rawObj) cfPayload.details = rawObj.details;
+    if (!isCloudflareAdminSignedIn()) {
+      throw new Error('ADMIN_CF_AUTH_REQUIRED: Введите пароль администратора ЕЦУЛ для сохранения изменений.');
     }
+    await patchAdminCloudflareLicense(keyHash, cfPayload);
+    return;
   }
+  // END_CENTRAL_CF_PARAMS_UPDATE_V1
   requireCloudAdminUid();
   if (!db) return;
 
@@ -2230,6 +2520,12 @@ export async function updateLicenseParamsCloud(
 }
 
 export async function deleteLicensesCloud(keyHashes: string[]): Promise<void> {
+  // CENTRAL_CF_ADMIN_DELETE_V2
+  if (getCentralCloudflareConfig().workerUrl && isCloudflareAdminSignedIn()) {
+    if (Array.isArray(keyHashes) && keyHashes.length > 0) await postAdminCloudflareBulkDelete(keyHashes);
+    return;
+  }
+  // END_CENTRAL_CF_ADMIN_DELETE_V2
   requireCloudAdminUid();
   if (!db || keyHashes.length === 0) return;
 
@@ -2259,6 +2555,7 @@ export interface CentralAdminLoadedKey {
   rawCipherPreview?: string;
   cipherSnapshot?: unknown;
   basementOverrides?: unknown;
+  lastAppId?: string | null;
   active: boolean;
   isAdminSignedIn: boolean;
 }
@@ -2273,7 +2570,7 @@ export async function loadCentralLicenseByKeyForAdmin(
 
   try {
     const cfRes = await fetchCloudflareLicenseDoc(keyHash);
-    if (cfRes.exists && cfRes.license) {
+    if (cfRes.configured && cfRes.exists && cfRes.license) {
       const cfData = cfRes.license;
       const snapName =
         cfData.cipherSnapshot &&
@@ -2296,12 +2593,14 @@ export async function loadCentralLicenseByKeyForAdmin(
         rawCipherPreview: typeof cfData.rawCipherPreview === 'string' ? cfData.rawCipherPreview : '',
         cipherSnapshot: cfData.cipherSnapshot ?? null,
         basementOverrides: cfData.basementOverrides ?? null,
+        lastAppId: typeof cfData.lastAppId === 'string' ? cfData.lastAppId : null,
         active: cfData.active !== false,
-        isAdminSignedIn: true,
+        isAdminSignedIn: isCloudflareAdminSignedIn(),
       };
     }
+    if (cfRes.configured && !cfRes.exists) return null;
   } catch {
-    // fallback to Firestore if available
+    // fallback to Firestore only if Worker unavailable
   }
 
   if (!db) return null;
