@@ -31,7 +31,7 @@ export type AllowedModulesMap = Record<ModuleId, boolean>;
 
 export type LicensePresetId = 'thermophysics' | 'ecology' | 'tgu' | 'all' | 'custom';
 
-export const MAX_MASTER_KEYS_PER_APP = 3;
+export const MAX_MASTER_KEYS_PER_APP = Number.POSITIVE_INFINITY;
 
 export const APP_LIST: readonly AppId[] = ['thermophysics', 'ecology', 'tgu'] as const;
 
