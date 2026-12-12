@@ -95,6 +95,11 @@ import {
   updateLicenseOwnerCloud,
   updateLicenseParamsCloud,
   deleteLicensesCloud,
+  getCentralCloudflareConfig,
+  isCloudflareAdminSignedIn,
+  loginCentralCloudflareAdmin,
+  logoutCentralCloudflareAdmin,
+  subscribeCloudflareAdminSession,
 } from '../logic/firebaseLicense';
 import {
   ALL_CALCULATION_KEYS,
@@ -187,6 +192,7 @@ import { AdminNotificationSettingsCard } from './AdminNotificationSettingsCard';
 import { AdminChangeRequestsPanel } from './AdminChangeRequestsPanel';
 import { AdminChangeHistoryPanel } from './AdminChangeHistoryPanel';
 import { AdminPermissionsModal } from './AdminPermissionsModal';
+import { useEffect, useState } from 'react';
 
 const ADMIN_SESSION_KEY = 'teplofiz_admin_unlocked_v1';
 
@@ -510,7 +516,95 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
   const [isSavingParams, setIsSavingParams] = useState(false);
   const [isFullOverridesOpen, setIsFullOverridesOpen] = useState(false);
 
-  const isCloudAdmin = isSignedInAdmin(fbUser);
+  // CENTRAL_CF_ADMIN_STATE_V2
+  const [cfAdminSignedIn, setCfAdminSignedIn] = useState<boolean>(() => isCloudflareAdminSignedIn());
+  const [cfAdminPwInput, setCfAdminPwInput] = useState('');
+  const [cfAdminAuthBusy, setCfAdminAuthBusy] = useState(false);
+  const [cfAdminAuthErr, setCfAdminAuthErr] = useState<string | null>(null);
+  useEffect(() => {
+    return subscribeCloudflareAdminSession((signed) => {
+      setCfAdminSignedIn(signed);
+      if (signed) setCfAdminAuthErr(null);
+    });
+  }, []);
+  // END_CENTRAL_CF_ADMIN_STATE_V2
+  // CENTRAL_CF_ADMIN_BAR_V2
+  const renderCentralCfAdminBar = () => {
+    const _cfg = getCentralCloudflareConfig();
+    if (!_cfg.workerUrl) return null;
+    if (cfAdminSignedIn) {
+      return (
+        <div className="bg-emerald-950/40 border border-emerald-500/40 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="text-emerald-200">
+            <span className="font-semibold text-white">ЕЦУЛ (Cloudflare D1) подключён:</span>{' '}
+            лицензии и заявки автоматически синхронизируются с Единым Центром.
+          </div>
+          <button
+            type="button"
+            onClick={() => logoutCentralCloudflareAdmin()}
+            className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 font-medium cursor-pointer"
+          >
+            Выйти из ЕЦУЛ
+          </button>
+        </div>
+      );
+    }
+    return (
+      <div className="bg-amber-950/40 border border-amber-500/40 rounded-xl p-3 space-y-2 text-xs">
+        <div className="font-semibold text-amber-200">
+          Подключение админки к Единому Центру (Cloudflare Workers + D1)
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="password"
+            value={cfAdminPwInput}
+            onChange={(e) => setCfAdminPwInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && cfAdminPwInput.trim() && !cfAdminAuthBusy) {
+                e.preventDefault();
+                setCfAdminAuthBusy(true);
+                setCfAdminAuthErr(null);
+                void loginCentralCloudflareAdmin(cfAdminPwInput)
+                  .then((res) => {
+                    if (res.success) {
+                      setCfAdminPwInput('');
+                    } else {
+                      setCfAdminAuthErr(res.message || 'Неверный пароль ЕЦУЛ.');
+                    }
+                  })
+                  .finally(() => setCfAdminAuthBusy(false));
+              }
+            }}
+            placeholder="Пароль администратора Worker ЕЦУЛ..."
+            className="flex-1 min-w-[200px] bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white placeholder-slate-500 focus:outline-none focus:border-amber-400"
+          />
+          <button
+            type="button"
+            disabled={cfAdminAuthBusy || !cfAdminPwInput.trim()}
+            onClick={() => {
+              setCfAdminAuthBusy(true);
+              setCfAdminAuthErr(null);
+              void loginCentralCloudflareAdmin(cfAdminPwInput)
+                .then((res) => {
+                  if (res.success) {
+                    setCfAdminPwInput('');
+                  } else {
+                    setCfAdminAuthErr(res.message || 'Неверный пароль ЕЦУЛ.');
+                  }
+                })
+                .finally(() => setCfAdminAuthBusy(false));
+            }}
+            className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-semibold cursor-pointer disabled:opacity-50"
+          >
+            {cfAdminAuthBusy ? 'Вход...' : 'Подключиться к ЕЦУЛ'}
+          </button>
+        </div>
+        {cfAdminAuthErr && <div className="text-rose-300 text-[11px]">{cfAdminAuthErr}</div>}
+      </div>
+    );
+  };
+  // END_CENTRAL_CF_ADMIN_BAR_V2
+  const isCloudAdmin = Boolean(cfAdminSignedIn || isSignedInAdmin(fbUser));
   const activeMode: 'cloud' | 'local' = isCloudAdmin ? 'cloud' : 'local';
   const records = isCloudAdmin ? cloudLicenses : localLicenses;
   const changeRequests = isCloudAdmin ? cloudChangeRequests : localChangeRequests;
@@ -576,7 +670,7 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
       }
     );
     return unsub;
-  }, [isUnlocked, isCloudAdmin]);
+  }, [isUnlocked, isCloudAdmin, cfAdminSignedIn]);
 
   // Облачная подписка на заявки пользователей
   useEffect(() => {
@@ -593,7 +687,7 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
       }
     );
     return unsub;
-  }, [isUnlocked, isCloudAdmin]);
+  }, [isUnlocked, isCloudAdmin, cfAdminSignedIn]);
 
   // Облачная подписка на журнал истории изменений
   useEffect(() => {
@@ -610,11 +704,16 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
       }
     );
     return unsub;
-  }, [isUnlocked, isCloudAdmin]);
+  }, [isUnlocked, isCloudAdmin, cfAdminSignedIn]);
 
   const handleUnlockSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (verifyAdminPanelPassword(passwordInput)) {
+    // CENTRAL_CF_ADMIN_TAB_LOGIN_V1: параллельный вход в ЕЦУЛ Cloudflare D1 по паролю
+    void loginCentralCloudflareAdmin(passwordInput).then((res) => {
+      if (!res.success && res.message) setCfAdminAuthErr(res.message);
+    }).catch(() => {});
+    // END_CENTRAL_CF_ADMIN_TAB_LOGIN_V1
       setIsUnlocked(true);
       setPasswordError(null);
       setPasswordInput('');
@@ -645,7 +744,7 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
     setCloudErrorKind(null);
     try {
       const user = await signInAdminWithGoogle();
-      if (!isSignedInAdmin(user)) {
+      if ((!cfAdminSignedIn && !isSignedInAdmin(user))) {
         setCloudErrorKind('other');
         setCloudError(
           `Вы вошли как ${user.email || 'неизвестный аккаунт'}. Облачное управление доступно только для ${ADMIN_EMAILS.join(' или ')}.`
@@ -2012,13 +2111,13 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
     return {
       thermophysics: sortedAllKeys
         .filter((r) => isMasterForApp(r.masterApps, 'thermophysics', r.isMaster, r.subject))
-        .slice(0, MAX_MASTER_KEYS_PER_APP),
+        .slice(0, Number.isFinite(MAX_MASTER_KEYS_PER_APP) ? MAX_MASTER_KEYS_PER_APP : undefined),
       ecology: sortedAllKeys
         .filter((r) => isMasterForApp(r.masterApps, 'ecology', r.isMaster, r.subject))
-        .slice(0, MAX_MASTER_KEYS_PER_APP),
+        .slice(0, Number.isFinite(MAX_MASTER_KEYS_PER_APP) ? MAX_MASTER_KEYS_PER_APP : undefined),
       tgu: sortedAllKeys
         .filter((r) => isMasterForApp(r.masterApps, 'tgu', r.isMaster, r.subject))
-        .slice(0, MAX_MASTER_KEYS_PER_APP),
+        .slice(0, Number.isFinite(MAX_MASTER_KEYS_PER_APP) ? MAX_MASTER_KEYS_PER_APP : undefined),
     };
   }, [sortedAllKeys]);
 
@@ -2283,7 +2382,7 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
               </span>
             </div>
             <p className="text-xs text-slate-400 mt-0.5">
-              Один ключ на пользователя с выбором до 5 расчётов, до 3 мастер-ключей на приложение, контакты, экспорт в Excel и заявки.
+              Один ключ на пользователя с выбором до 5 расчётов, безлимитное количество мастер-ключей на приложение, контакты, экспорт в Excel и заявки.
             </p>
           </div>
         </div>
@@ -2643,14 +2742,14 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
               <div className="min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="text-sm font-bold text-white">
-                    Мастер-лицензии по приложениям (до {MAX_MASTER_KEYS_PER_APP} на каждое приложение)
+                    Мастер-лицензии по приложениям (без ограничений по количеству)
                   </span>
                   <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-amber-500/15 text-amber-200 border border-amber-400/40">
                     Независимые квоты: ТФ / ЭКО / ТГУ
                   </span>
                 </div>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Выберите до 3 мастер-ключей для каждого приложения из общего реестра. Выбор мастера в одном приложении не влияет на остальные два.
+                  Выберите безлимитное количество мастер-ключей для каждого приложения из общего реестра. Выбор мастера в одном приложении не влияет на остальные два.
                 </p>
               </div>
             </div>
@@ -2660,7 +2759,7 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
                 const appInfo = APP_DEFINITIONS[appId];
                 const selectedMasters = masterKeysByApp[appId];
                 const selectedHashes = selectedMasters.map((m) => m.keyHash);
-                const limitReached = selectedMasters.length >= MAX_MASTER_KEYS_PER_APP;
+                const limitReached = false;
 
                 return (
                   <div
@@ -2686,7 +2785,7 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
                             limitReached ? 'text-amber-300 font-bold' : 'text-amber-200'
                           }`}
                         >
-                          {selectedMasters.length} / {MAX_MASTER_KEYS_PER_APP}
+                          {selectedMasters.length} (безлимит)
                         </span>
                       </div>
                       {selectedMasters.length > 0 && (
