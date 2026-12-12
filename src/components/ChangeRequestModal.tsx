@@ -39,6 +39,55 @@ import { TGU_BOILERS_CATALOG } from '../data/tguBoilers';
 import type { TguCourseworkInput } from '../logic/tguCalculations';
 import { normalizeTelegramHandle } from '../logic/creatorSettings';
 
+// CENTRAL_TGU_VARIANTS_V1: выпадающие списки вариантов для заявок ТГУ
+const TGU_STATIC_FIELD_VARIANTS: Record<string, string[]> = {
+  variantNumber: Array.from({ length: 47 }, (_, i) => `Вариант ${i + 1}`),
+  boilerId: [
+    'ДЕ-25-14 ГМ',
+    'ДЕ-16-14 ГМ',
+    'ДЕ-10-14 ГМ',
+    'ДЕ-6.5-14 ГМ',
+    'ДЕ-4-14 ГМ',
+    'ДКВР-20-13',
+    'ДКВР-10-13',
+    'ДКВР-6.5-13',
+    'ДКВР-4-13',
+    'КЕ-25-14 С',
+    'КЕ-10-14 С',
+    'КЕ-6.5-14 С',
+    'КЕ-4-14 С',
+  ],
+  fuelCode: [
+    '31 — Природный газ (Саратов — Москва)',
+    '32 — Природный газ (Ставрополь — Москва)',
+    '33 — Природный газ (Дашава — Киев)',
+    '34 — Природный газ (Бухара — Урал)',
+    '35 — Газ Средняя Азия — Центр',
+    '36 — Мазут топочный М40',
+    '37 — Мазут высокосернистый М100',
+    '1 — Донецкий АШ',
+    '2 — Донецкий Т',
+    '3 — Кузнецкий Т',
+    '4 — Печорский Д',
+    '5 — Подмосковный Б2',
+    '6 — Экибастузский СС',
+  ],
+  loadRatio: ['1.0 (100% номинала)', '0.9 (90% нагрузки)', '0.8 (80% нагрузки)', '0.7 (70% нагрузки)', '0.6 (60% нагрузки)'],
+  exitGasTempC: ['130 °C', '135 °C', '140 °C', '145 °C', '150 °C', '155 °C', '160 °C'],
+  coldAirTempC: ['15 °C', '20 °C', '25 °C', '30 °C'],
+  hotAirTempC: ['180 °C', '200 °C', '220 °C', '240 °C'],
+  feedWaterTempC: ['100 °C', '104 °C', '105 °C', '145 °C', '150 °C'],
+  steamCapacity: ['4.0 т/ч', '6.5 т/ч', '10.0 т/ч', '16.0 т/ч', '20.0 т/ч', '25.0 т/ч'],
+  steamPressure: ['1.3 МПа (13 ата)', '1.4 МПа (14 ата)', '2.4 МПа (24 ата)'],
+  feedWaterTemp: ['100 °C', '105 °C', '145 °C', '150 °C'],
+  economizerPipeLengthMm: ['1500 мм', '2000 мм', '2500 мм', '3000 мм'],
+  economizerPipesPerRow: ['10 шт.', '12 шт.', '14 шт.', '16 шт.', '18 шт.', '20 шт.'],
+  economizerPasses: ['2 хода', '4 хода', '6 ходов'],
+  unlock: ['Снять фиксацию (разблокировать)'],
+  permissions: ['Открыть доступ к расчёту ТГУ'],
+};
+// END_CENTRAL_TGU_VARIANTS_V1
+
 interface ChangeRequestModalProps {
   isOpen: boolean;
   appId?: AppId;
@@ -111,6 +160,7 @@ export const ChangeRequestModal: React.FC<ChangeRequestModalProps> = ({
   const [draftCustomLabel, setDraftCustomLabel] = useState('');
   const [draftCurrentValue, setDraftCurrentValue] = useState('');
   const [draftTargetValue, setDraftTargetValue] = useState('');
+  const [isCustomTargetMode, setIsCustomTargetMode] = useState(false);
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
