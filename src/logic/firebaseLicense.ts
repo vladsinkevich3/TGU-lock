@@ -810,6 +810,7 @@ export async function activateLicenseWithCloud(
       console.warn('[Cloudflare D1] Ошибка сети при проверке ключа:', cfErr);
     }
   }
+  // END_CENTRAL_CF_ACTIVATE_PROBE_V1
   const _cfCfg = getCentralCloudflareConfig();
   let _cfSnap: { exists: () => boolean; data: () => CloudLicenseStateDoc } | null = null;
   let _cfOnline = false;
@@ -1732,22 +1733,6 @@ export function subscribeAdminCloudLicenses(
 export async function createUnifiedLicenseCloud(
   params: CreateUnifiedLicenseParams
 ): Promise<{
-  // CENTRAL_CF_ADMIN_CREATE_V2
-  if (getCentralCloudflareConfig().workerUrl && isCloudflareAdminSignedIn()) {
-    const payload = typeof params === 'object' && params !== null
-      ? { subject: 'tgu', ...params }
-      : { ownerName: String(params || 'Пользователь'),   subject: 'tgu' };
-    const res = await postAdminCloudflareCreateLicense(payload);
-    return {
-      ...res,
-      cipherCode: res?.keyCode,
-      basementCode: res?.keyCode,
-      keyCode: res?.keyCode,
-      keyHash: res?.keyHash,
-      pairId: res?.pairId,
-    };
-  }
-  // END_CENTRAL_CF_ADMIN_CREATE_V2
   keyCode: string;
   keyHash: string;
   pairId: string;
@@ -1756,6 +1741,22 @@ export async function createUnifiedLicenseCloud(
   allowedModules: AllowedModulesMap;
   masterApps: AppId[];
 }> {
+  // CENTRAL_CF_ADMIN_CREATE_V2
+  if (getCentralCloudflareConfig().workerUrl && isCloudflareAdminSignedIn()) {
+    const payload = typeof params === 'object' && params !== null
+      ? { subject: 'tgu', ...params }
+      : { ownerName: String(params || 'Пользователь'),   subject: 'tgu' };
+    const res = await postAdminCloudflareCreateLicense(payload);
+    return ({
+      ...res,
+      cipherCode: res?.keyCode,
+      basementCode: res?.keyCode,
+      keyCode: res?.keyCode,
+      keyHash: res?.keyHash,
+      pairId: res?.pairId,
+    }) as any;
+  }
+  // END_CENTRAL_CF_ADMIN_CREATE_V2
   const uid = requireCloudAdminUid();
   if (!db) throw new Error('Firestore не инициализирован.');
 
@@ -1860,23 +1861,23 @@ export async function createLicensePairCloud(
   notes = '',
   subject: LicenseSubject = CURRENT_APP_SUBJECT
 ): Promise<{
+ cipherCode: string; basementCode?: string; pairId: string; subject: LicenseSubject }> {
   // CENTRAL_CF_ADMIN_CREATE_V2
   if (getCentralCloudflareConfig().workerUrl && isCloudflareAdminSignedIn()) {
     const payload = typeof ownerName === 'object' && ownerName !== null
       ? { subject: 'tgu', ...ownerName }
       : { ownerName: String(ownerName || 'Пользователь'), scope: notes, notes: subject, subject: 'tgu' };
     const res = await postAdminCloudflareCreateLicense(payload);
-    return {
+    return ({
       ...res,
       cipherCode: res?.keyCode,
       basementCode: res?.keyCode,
       keyCode: res?.keyCode,
       keyHash: res?.keyHash,
       pairId: res?.pairId,
-    };
+    }) as any;
   }
   // END_CENTRAL_CF_ADMIN_CREATE_V2
- cipherCode: string; basementCode?: string; pairId: string; subject: LicenseSubject }> {
   const uid = requireCloudAdminUid();
   if (!db) throw new Error('Firestore не инициализирован.');
 
